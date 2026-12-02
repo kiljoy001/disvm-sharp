@@ -1,8 +1,19 @@
 # Dis VM / .dis format notes
 
-Primary spec: `/home/scott/Repo/purgatorio-64` (64-bit Dis tree).
-This file records only what the slice-(a) loader has confirmed. Items marked
-TODO have not been verified yet and must not be assumed.
+Primary spec: `/home/scott/Repo/purgatorio-64` (64-bit Dis tree), cross-checked
+against the 32-bit `/home/scott/Repo/purgatorio` tree. Items marked TODO have
+not been verified and must not be assumed.
+
+## Status
+
+| Area | Done | v1 gap |
+|------|------|--------|
+| Loader | magic (XMAGIC/SMAGIC skip), header, operands, code, heap types, data records, name, external links, HASLDT import groups, exception table | signature verification; `MUSTCOMPILE` execution |
+| Types + heap | descriptor sizes/pointer maps, word/big/real/string/array/list/adt/module values, copy semantics, precise mark/sweep, module-data initialisation | — |
+| Interpreter | arithmetic/logic/conversion/branch, loads/stores, frames/calls/returns, module linkage, addresses/indices, lists/strings, allocation | opcode families listed in §10 |
+| Scheduler + channels | spawn, FIFO run queue, rendezvous/buffered send/recv, sleep queue, ALT *selection helper* | bytecode `IALT`/`INBALT`; `MSPAWN` |
+| Sys | subset in §9 | rest of Sys; Draw/Tk/security/networking |
+| Word size | 32/64 slot stride, descriptor sizes, stack/argument ABI, mismatch guard | exhaustive parity beyond the tested programs |
 
 ## 1. Container layout
 
@@ -174,16 +185,15 @@ scratch slot, `AXINF`/`AXINM` address the current frame / module data.
 Implemented families (semantics at family level, cited in `DisVm.cs`):
 loads/stores/moves, byte/word/big/real arithmetic and bitwise/shift/logic,
 conversions, all integer/real/string branches, `JMP`, `FRAME`/`CALL`/`RET`,
-`NEW*`/`NEWA*`, `LENA`/`LENC`/`LENL`, `EXIT`. Module data is materialised from
-the loader's data records (`DEFB/W/S/F/L`, `DEFA`/`DIND`/`DAPOP`), with pointer
-slots initialised to `H` first.
+`SPAWN`, `ILOAD`/`IMFRAME`/`MCALL`, `LEA`/`IND*`, `NEW*`/`NEWA*`,
+`LENA`/`LENC`/`LENL`, `EXIT`, list `CONSP`/`HEAD*`/`TAIL`, strings
+`ADDC`/`INSC`/`INDC`/`CVTCA`/`CVTAC`, channels `NEWC*`/`SEND`/`RECV`, and
+`RAISE` (throws). Module data is materialised from the loader's data records
+(`DEFB/W/S/F/L`, `DEFA`/`DIND`/`DAPOP`), with pointer slots initialised to `H`
+first.
 
-Not yet implemented (typed `DisRuntimeException`, never silent): `ILOAD`/
-`MCALL`/`MFRAME`/`MSPAWN`, `SPAWN`, `ALT`/`SEND`/`RECV`, `CASE`/`GOTO`,
-`LEA`/`INDX`/slice, list cons/head/tail, string indexing, channels, and the
-newer `MULX`/`DIVX`/`EXP` group. Modules can be loaded and resolved by name
-through `DisVm.LoadModule`/`RegisterModule`; opcode-level dynamic linkage and
-the native Sys module arrive in slice (e).
+Unimplemented opcodes are typed `DisRuntimeException`s, never silent; §10 lists
+the exact families.
 
 ## 8. Scheduler and channels (slice d)
 
@@ -256,8 +266,22 @@ arguments and writes `"hello world\n"`.
 
 ## 10. Out of scope for v1
 
-* No JIT: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
-  until a compiler exists; this is a documented v1 limitation.
-* Signature verification is not implemented; `SMAGIC` files are parsed and
-  flagged `IsSigned`, with the signature bytes skipped.
-* Draw/Tk/security/networking modules are not provided.
+* **No JIT**: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
+  until a compiler exists.
+* **Unimplemented opcode families** (each faults with `DisRuntimeException`):
+  * alt/case: `IALT`, `INBALT`, `IGOTO`, `ICASE`, `ICASEC`, `ICASEL`
+  * module/process extras: `IMSPAWN`, `IMNEWZ`, `IRUNT`
+  * case/move helpers: `ITCMP`, `IMOVPC`, `IECLR`, `ISELF`
+  * slices: `ISLICEA`, `ISLICELA`, `ISLICEC`
+  * memory copies: `IMOVMP`
+  * lists: `ICONSB`, `ICONSW`, `ICONSF`, `ICONSM`, `ICONSMP`, `IHEADM`,
+    `IHEADMP`
+  * strings/conversions: `ICVTWC`, `ICVTCW`, `ICVTLC`, `ICVTCL`
+  * wide math: `IMULX`, `IDIVX`, `ICVTXX`, `IMULX0`, `IDIVX0`, `ICVTXX0`,
+    `IMULX1`, `IDIVX1`, `ICVTXX1`, `ICVTFX`, `ICVTXF`, `IEXPW`, `IEXPL`,
+    `IEXPF`
+* **Exceptions**: handler tables are parsed but not dispatched; `RAISE` throws.
+* **Signature verification**: `SMAGIC` files are parsed and flagged
+  `IsSigned`, with the signature bytes skipped.
+* **Modules**: Draw/Tk/security/networking are not provided; an import not
+  exported by the native Sys subset fails at link time.

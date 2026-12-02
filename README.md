@@ -1,0 +1,86 @@
+# DisVM (C#)
+
+A C# implementation of the Dis virtual machine used by Inferno/Limbo. It loads
+and executes **real, unmodified `.dis` modules** — header, opcode stream, heap
+type descriptors, module data initialisers, import/export linkage and native
+module binding — in either 32-bit or 64-bit word mode.
+
+This is not an Inferno emulator. There is no JIT, no Draw/Tk, no networking and
+no security module in v1. The VM is an interpreter with a minimal Sys module so
+real command-line Limbo programs can run end to end.
+
+## Build and test
+
+```sh
+dotnet test DisVM.slnx
+```
+
+Target framework: `net10.0`. The only test dependencies are xUnit and the
+standard .NET test SDK.
+
+## Minimal host example
+
+The following is the host API contract. An equivalent, executable copy lives in
+`DisVM.Tests/HostApiTests.cs`, so this snippet is compiled and run by the suite.
+
+```csharp
+using DisVM;
+
+var output = new StringWriter();
+var vm = new DisVm(WordSize.Bits64, output);
+vm.RegisterNativeModule(SysNative.Create(output, "/tmp/disvm-sandbox"));
+
+var module = DisModule.Load("/path/to/cat.dis", WordSize.Bits64);
+var result = vm.Run(module, instructionBudget: 100_000,
+                    args: new[] { "cat", "/input.txt" });
+
+Console.WriteLine($"exit={result.ExitCode}");
+Console.Write(output.ToString());
+```
+
+The module must have been compiled for the same word size passed to
+`DisVm`/`DisModule.Load`: the `.dis` container has no word-size tag, but its
+type sizes and pointer maps are ABI-specific. Loading a 32-bit module into a
+64-bit VM is rejected when the entry frame cannot hold the 64-bit
+register/argument layout.
+
+## Supported Sys subset
+
+Bind with `SysNative.Create(output, sandboxRoot)`.
+
+| Function | Behaviour |
+|---|---|
+| `fildes` | 0/1/2 map to stdin/stdout/stderr |
+| `print`, `fprint`, `sprint` | `%s %d %ud %bd %c %r %%` to a host `TextWriter` |
+| `sleep` | virtual-time sleep queue |
+| `millisec` | virtual clock |
+| `open`, `create` | host files under a sandbox root; `..` escapes rejected |
+| `read`, `readn`, `write` | byte arrays (`DisArray`) |
+| `seek`, `exit`, `werrstr`, `byte2char`, `char2byte` | as named |
+
+Any other Sys function requested by a module fails at `ILOAD`/link time with a
+`DisRuntimeException`, never silently.
+
+## Deliberate v1 gaps
+
+| Area | Status |
+|---|---|
+| JIT/compiler | Not implemented; `MUSTCOMPILE` modules load but cannot run. |
+| Sys | Minimal subset above; Draw/Tk/net/security are absent. |
+| Exceptions | `RAISE` throws; handler tables are parsed but not dispatched. |
+| Channels | `SEND`/`RECV` work; bytecode `ALT`/`NBALT` is not implemented (use `DisVm.TrySelectReceive`). |
+| Control flow | `CASE`/`GOTO` tables and exception-range tables are not executed. |
+| Arrays/strings | Slicing and some conversions (`SLICEA/SLICELA/SLICEC`, `CVTLC/CVTCL`, ...) are not implemented. |
+| Opcodes | Unimplemented families throw `DisRuntimeException`; see `FORMAT.md` §10 for the full list. |
+| Signatures | `SMAGIC` is parsed and flagged, but not verified. |
+
+## Documentation
+
+* `FORMAT.md` — `.dis` container layout, operand encoding, 32/64 differences,
+  heap/GC discipline, scheduler/channels, native Sys ABI, status table.
+* `DisVM.Tests/` — loader tests over real `.dis` fixtures from the 32-bit and
+  64-bit Inferno trees, interpreter tests with an in-test assembler, scheduler
+  tests, and capstone runs of real `cat`/`echo`.
+
+Capstone proof: real `cat.dis` copies a sandboxed file byte-for-byte and real
+`echo.dis` prints `hello world\n`, in **both** 32- and 64-bit modes.

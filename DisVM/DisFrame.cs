@@ -33,6 +33,10 @@ public sealed class DisFrame
     internal ModuleInstance? Instance { get; set; }
 }
 
+/// <summary>
+/// Outcome of one <see cref="DisVm.Run"/>: exit code, instruction count and
+/// the entry frame (whose data holds results written by the program).
+/// </summary>
 public sealed class DisExecutionResult
 {
     internal DisExecutionResult(DisFrame entryFrame, int exitCode, long instructions,

@@ -50,6 +50,7 @@ public sealed class DisNativeModule
     public string Name { get; }
     public IReadOnlyDictionary<string, DisNativeFunction> Functions => _functions;
 
+    /// <summary>Registers one exported function under its Limbo name.</summary>
     public DisNativeModule Export(string name, DisNativeFunction fn)
     {
         _functions[name] = fn;

@@ -7,7 +7,10 @@ namespace DisVM;
 /// </summary>
 public enum WordSize
 {
+    /// <summary>32-bit Dis ABI: 4-byte word/pointer slots.</summary>
     Bits32 = 32,
+
+    /// <summary>64-bit Dis ABI: 8-byte word/pointer slots.</summary>
     Bits64 = 64,
 }
 

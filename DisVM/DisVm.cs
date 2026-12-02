@@ -43,6 +43,12 @@ public sealed class DisVm
     /// <summary>Cooperative scheduling quantum (interp.h PQUANTA = 2048).</summary>
     public int Quantum { get; set; } = 2048;
 
+    /// <summary>
+    /// Creates a VM in the selected 32- or 64-bit Dis mode. Images loaded by
+    /// this VM must have been compiled for the same word size.
+    /// </summary>
+    /// <param name="wordSize">Dis pointer/word size for layouts and execution.</param>
+    /// <param name="output">Host writer used by the native Sys module.</param>
     public DisVm(WordSize wordSize, TextWriter? output = null)
     {
         Layout = new WordLayout(wordSize);
@@ -50,14 +56,21 @@ public sealed class DisVm
         Output = output ?? TextWriter.Null;
     }
 
+    /// <summary>Word-size layout used for all operand and descriptor access.</summary>
     public WordLayout Layout { get; }
+
+    /// <summary>Heap shared by module data, frames and channel values.</summary>
     public DisHeap Heap { get; }
+
+    /// <summary>Host writer used by the native Sys subset.</summary>
     public TextWriter Output { get; }
     public WordSize WordSize => Layout.WordSize;
     public IReadOnlyDictionary<string, DisModule> Modules => _modules;
     public DisFrame? CurrentFrame => _frame;
     public int Pc => _pc;
 
+    /// <summary>Loads a .dis file in this VM's word size and registers it by name and path.</summary>
+    /// <exception cref="DisFormatException">The image is malformed or truncated.</exception>
     public DisModule LoadModule(string path)
     {
         var module = DisModule.Load(path, WordSize);
@@ -66,13 +79,24 @@ public sealed class DisVm
         return module;
     }
 
+    /// <summary>Makes an already-loaded module available to ILOAD by name.</summary>
     public void RegisterModule(DisModule module) => _modules[module.Name] = module;
 
+    /// <summary>Makes a native module available to ILOAD by name (e.g. SysNative.Create).</summary>
     public void RegisterNativeModule(DisNativeModule module) => _natives[module.Name] = module;
 
+    /// <summary>Looks up a loaded module by its declared module name.</summary>
     public bool TryResolveModule(string name, out DisModule module)
         => _modules.TryGetValue(name, out module!);
 
+    /// <summary>
+    /// Runs a module from its entry point and returns the entry frame plus
+    /// execution facts. The argument list becomes the Limbo init args list.
+    /// </summary>
+    /// <param name="module">Module loaded with this VM's word size.</param>
+    /// <param name="instructionBudget">Upper bound on executed instructions.</param>
+    /// <param name="args">Host argv; include the program name as the first item.</param>
+    /// <exception cref="DisRuntimeException">A runtime fault or unimplemented opcode.</exception>
     public DisExecutionResult Run(DisModule module, long instructionBudget = 1_000_000, string[]? args = null)
     {
         _module = module;
@@ -182,7 +206,10 @@ public sealed class DisVm
         _ready.Enqueue(p);
     }
 
-    /// <summary>Sleep the running process on the virtual-time sleep queue.</summary>
+    /// <summary>
+    /// Sleeps the currently running process on the virtual-time sleep queue.
+    /// Intended for native module functions (Sys->sleep).
+    /// </summary>
     public void SleepCurrent(int milliseconds)
     {
         if (milliseconds < 0) milliseconds = 0;
@@ -194,7 +221,10 @@ public sealed class DisVm
 
     public long CurrentTimeMs => _clockMs;
 
-    /// <summary>Create and initialise a module-data instance (MP).</summary>
+    /// <summary>
+    /// Creates and initialises a module-data instance (MP) from the loader's
+    /// type descriptors and data records. Pointer slots start at H.
+    /// </summary>
     public byte[] CreateModuleData(DisModule module)
     {
         var mp = new byte[module.DeclaredDataSize];

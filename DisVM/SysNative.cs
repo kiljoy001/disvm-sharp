@@ -15,6 +15,12 @@ public static class SysNative
     public const int ORDWR = 2;
     public const int OTRUNC = 16;
 
+    /// <summary>
+    /// Builds the v1 native Sys module. All output goes to
+    /// <paramref name="output"/>; file operations are confined to
+    /// <paramref name="sandboxRoot"/>.
+    /// </summary>
+    /// <returns>A module bindable with <see cref="DisVm.RegisterNativeModule"/>.</returns>
     public static DisNativeModule Create(TextWriter output, string? sandboxRoot = null)
     {
         var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory());
