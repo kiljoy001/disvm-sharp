@@ -85,19 +85,38 @@ public sealed class DisHeap
 
     /// <summary>Mark from the given roots and free every unreachable object.</summary>
     public void Collect(params DisHeapObject?[] roots)
+        => CollectWithRawRoots(roots, Array.Empty<(byte[], DisTypeDescriptor)>());
+
+    /// <summary>
+    /// Mark from heap objects plus raw frame/module-data scopes. Raw scopes are
+    /// scanned with their type's pointer map, which is how live Progs' blocked
+    /// frames and module data keep heap values alive.
+    /// </summary>
+    public void CollectWithRawRoots(
+        IEnumerable<DisHeapObject?> roots,
+        IEnumerable<(byte[] Data, DisTypeDescriptor Type)> rawRoots)
     {
         CollectionCount++;
         var marked = new bool[_slots.Count];
         var work = new Stack<int>();
 
-        foreach (var root in roots)
+        void MarkHandle(int handle)
         {
-            if (root is null || root.Handle < 0) continue;
-            if (root.Handle < _slots.Count && !marked[root.Handle])
-            {
-                marked[root.Handle] = true;
-                work.Push(root.Handle);
-            }
+            if (handle < 0 || handle >= _slots.Count || marked[handle]) return;
+            marked[handle] = true;
+            work.Push(handle);
+        }
+
+        foreach (var root in roots)
+            if (root is not null)
+                MarkHandle(root.Handle);
+
+        foreach (var (data, type) in rawRoots)
+        {
+            int slots = Math.Min(type.Size, data.Length) / Layout.WordBytes;
+            for (int slot = 0; slot < slots; slot++)
+                if (Layout.IsPointerSlot(type, slot))
+                    MarkHandle(Layout.ReadHandle(data, slot * Layout.WordBytes));
         }
 
         while (work.Count > 0)
@@ -105,11 +124,7 @@ public sealed class DisHeap
             var obj = Resolve(work.Pop());
             if (obj is null) continue;
             foreach (int handle in References(obj))
-            {
-                if (handle < 0 || handle >= _slots.Count || marked[handle]) continue;
-                marked[handle] = true;
-                work.Push(handle);
-            }
+                MarkHandle(handle);
         }
 
         int live = 0;
@@ -170,6 +185,14 @@ public sealed class DisHeap
                     for (int slot = 0; slot < elemSlots; slot++)
                         if (Layout.IsPointerSlot(c.ElementType, slot))
                             yield return Layout.ReadHandle(value, slot * Layout.WordBytes);
+                }
+                // A blocked sender owns its value outside the buffer.
+                foreach (var sender in c.SendQueue)
+                {
+                    if (sender.PendingValue is null) continue;
+                    for (int slot = 0; slot < elemSlots; slot++)
+                        if (Layout.IsPointerSlot(c.ElementType, slot))
+                            yield return Layout.ReadHandle(sender.PendingValue, slot * Layout.WordBytes);
                 }
                 break;
             }

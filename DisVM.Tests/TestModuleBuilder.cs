@@ -17,7 +17,9 @@ public sealed class TestModuleBuilder
     private readonly WordSize _wordSize;
     private readonly int _w;
     private readonly List<byte> _code = new();
+    private readonly List<byte> _data = new();
     private readonly List<(int Size, byte[] Map)> _types = new();
+    private readonly List<string[]> _ldt = new();
     private int _instructionCount;
 
     public TestModuleBuilder(WordSize wordSize)
@@ -50,6 +52,39 @@ public sealed class TestModuleBuilder
     }
 
     public int AddWordType() => AddType(_w);
+
+    /// <summary>Emit a DEFS record (UTF-8 string at a module-data offset).</summary>
+    public void AddDefS(string value, int targetOffset)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        if (bytes.Length <= 15)
+            _data.Add((byte)((3 << 4) | bytes.Length));
+        else
+        {
+            _data.Add(3 << 4);
+            WriteOperand(_data, bytes.Length);
+        }
+        WriteOperand(_data, targetOffset);
+        _data.AddRange(bytes);
+    }
+
+    /// <summary>Emit a one-word DEFW record.</summary>
+    public void AddDefW(int value, int targetOffset)
+    {
+        _data.Add((byte)((2 << 4) | 1));
+        WriteOperand(_data, targetOffset);
+        _data.Add((byte)(value >> 24));
+        _data.Add((byte)(value >> 16));
+        _data.Add((byte)(value >> 8));
+        _data.Add((byte)value);
+    }
+
+    /// <summary>Add a HASLDT import group; returns its ILOAD index.</summary>
+    public int AddLinkage(params string[] imports)
+    {
+        _ldt.Add(imports);
+        return _ldt.Count - 1;
+    }
 
     public int LocalOffset(int localIndex) => (5 + localIndex) * _w;
 
@@ -149,6 +184,15 @@ public sealed class TestModuleBuilder
     public void NewcwMp(int capacity, int mpOffset)
         => Emit(Opcode.INEWCW, Add(AXIMM, 3 /*AXXX*/, AMP), capacity, mpOffset);
 
+    public void Iload(int mpNameOffset, int group, int dstOffset)
+        => Emit(Opcode.ILOAD, Add(AXIMM, AMP, AFP), group, mpNameOffset, dstOffset);
+
+    public void Mframe(int moduleSlotOffset, int linkIndex, int dstOffset)
+        => Emit(Opcode.IMFRAME, Add(AXIMM, AFP, AFP), linkIndex, moduleSlotOffset, dstOffset);
+
+    public void Mcall(int frameSlotOffset, int linkIndex, int moduleSlotOffset)
+        => Emit(Opcode.IMCALL, Add(AXIMM, AFP, AFP), linkIndex, frameSlotOffset, moduleSlotOffset);
+
     public void Send(int valueOffset, int channelOffset)
         => Emit(Opcode.ISEND, Add(AXNON, AFP, AFP), valueOffset, channelOffset);
 
@@ -174,6 +218,13 @@ public sealed class TestModuleBuilder
     public void MovwIndirectToFp(int baseSlotOffset, int disp, int dstOffset)
         => Emit(Opcode.IMOVW, Add(AXNON, 5 /*AIND|AFP*/, AFP), baseSlotOffset, disp, dstOffset);
 
+    public void MovwIndirectToIndirect(int srcBase, int srcDisp, int dstBase, int dstDisp)
+        => Emit(Opcode.IMOVW, Add(AXNON, 5 /*AIND|AFP*/, 5 /*AIND|AFP*/),
+            srcBase, srcDisp, dstBase, dstDisp);
+
+    public void MovwFpToIndirect(int srcOffset, int baseSlotOffset, int disp)
+        => Emit(Opcode.IMOVW, Add(AXNON, AFP, 5 /*AIND|AFP*/), srcOffset, baseSlotOffset, disp);
+
     public void Newa(int typeIndex, int length, int dstOffset)
         => Emit(Opcode.INEWA, Add(AXIMM, AIMM, AFP), typeIndex, length, dstOffset);
 
@@ -189,7 +240,7 @@ public sealed class TestModuleBuilder
     {
         var image = new List<byte>();
         WriteOperand(image, 819248); // XMAGIC
-        WriteOperand(image, 0);      // rt: no HASLDT/HASEXCEPT
+        WriteOperand(image, _ldt.Count > 0 ? 0x40 : 0); // rt: HASLDT when imports exist
         WriteOperand(image, 65536);  // ss
         WriteOperand(image, _instructionCount);
         WriteOperand(image, dataSize);
@@ -209,9 +260,27 @@ public sealed class TestModuleBuilder
             image.AddRange(map);
         }
 
+        image.AddRange(_data);
         image.Add(0); // end of module data records
         image.AddRange(System.Text.Encoding.UTF8.GetBytes("Test"));
         image.Add(0);
+
+        // External links are empty (lsize=0), then the HASLDT groups.
+        if (_ldt.Count > 0)
+        {
+            WriteOperand(image, _ldt.Count);
+            foreach (var group in _ldt)
+            {
+                WriteOperand(image, group.Length);
+                foreach (var name in group)
+                {
+                    image.AddRange(new byte[4]); // 32-bit signature
+                    image.AddRange(System.Text.Encoding.UTF8.GetBytes(name));
+                    image.Add(0);
+                }
+            }
+            image.Add(0); // load.c istream++ after the table
+        }
         return image.ToArray();
     }
 

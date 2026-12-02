@@ -230,6 +230,25 @@ public class HeapTests
     }
 
     [Fact]
+    public void Channel_buffer_values_are_gc_roots()
+    {
+        var heap = new DisHeap(WordSize.Bits64);
+        var ptr = new DisTypeDescriptor
+        {
+            Id = 0, Size = 8, PointerMap = new byte[] { 0x80 }, FileOffset = 0,
+        };
+        var channel = heap.NewChannel(ptr, 1);
+        var queued = heap.NewString("queued");
+        var value = new byte[8];
+        heap.Layout.WriteHandle(value, 0, queued.Handle);
+        channel.Buffer.Add(value);
+
+        heap.Collect(channel);
+
+        Assert.True(heap.IsAlive(queued));
+    }
+
+    [Fact]
     public void Freeing_and_reusing_handles_keeps_live_objects_valid()
     {
         var heap = new DisHeap(WordSize.Bits64);

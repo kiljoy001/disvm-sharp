@@ -99,6 +99,53 @@ public class SchedulerTests
         Assert.Equal(3, vm.Layout.ReadWord(result.EntryFrame.Data, l3));
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Two_receivers_race_and_each_value_goes_to_one(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        int w = b.Word;
+        int data = b.AddType(2 * w, 0xc0); // MP0 data, MP1 result
+        int entry = b.AddFrameType(3);
+        int child = b.AddFrameType(3);
+        int e0 = b.LocalOffset(0), e1 = b.LocalOffset(1), e2 = b.LocalOffset(2);
+        int c0 = b.LocalOffset(0), c1 = b.LocalOffset(1), c2 = b.LocalOffset(2);
+
+        b.NewcwMp(0, 0);                        // 0: unbuffered data channel
+        b.NewcwMp(2, w);                        // 1: buffered result channel
+        b.Frame(child, e0);                     // 2
+        b.MovwMpToFrameIndirect(0, e0, c0);     // 3
+        b.MovwMpToFrameIndirect(w, e0, c1);     // 4
+        b.Spawn(e0, 18);                        // 5: receiver A
+        b.Frame(child, e0);                     // 6
+        b.MovwMpToFrameIndirect(0, e0, c0);     // 7
+        b.MovwMpToFrameIndirect(w, e0, c1);     // 8
+        b.Spawn(e0, 18);                        // 9: receiver B
+        b.MovwMpToFp(0, e2);                   // 10: data channel handle
+        b.MovwImm(7, e1);                       // 11
+        b.Send(e1, e2);                         // 12
+        b.MovwImm(8, e1);                       // 13
+        b.Send(e1, e2);                         // 14
+        b.RecvMp(w, e1);                        // 15
+        b.RecvMp(w, e2);                        // 16
+        b.Ret();                                // 17
+        Assert.Equal(18, b.InstructionCount);
+
+        // Receiver: take one value, forward it to the result channel.
+        b.Recv(c0, c2);
+        b.Send(c2, c1);
+        b.Ret();
+
+        var module = DisModule.Load(b.Build(0, entry, dataSize: 2 * w), wordSize);
+        var vm = new DisVm(wordSize);
+        var result = vm.Run(module, instructionBudget: 10_000);
+
+        int first = vm.Layout.ReadWord(result.EntryFrame.Data, e1);
+        int second = vm.Layout.ReadWord(result.EntryFrame.Data, e2);
+        Assert.Equal(new[] { 7, 8 }, new[] { first, second }.OrderBy(x => x).ToArray());
+    }
+
     [Fact]
     public void Alt_selects_the_first_ready_channel_in_declaration_order()
     {

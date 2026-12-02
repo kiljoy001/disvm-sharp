@@ -25,6 +25,8 @@ public sealed class DisVm
 
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
+    private readonly List<DisProgFaultEventArgs> _faults = new();
+    private readonly List<DisProcess> _processes = new();
 
     private DisModule? _module;
     private byte[] _mp = Array.Empty<byte>();
@@ -104,6 +106,8 @@ public sealed class DisVm
         _frames.Clear();
         _ready.Clear();
         _sleeping.Clear();
+        _faults.Clear();
+        _processes.Clear();
         _nextFrame = 0;
         _nextPid = 0;
         _executed = 0;
@@ -121,6 +125,7 @@ public sealed class DisVm
         var entryFrame = AllocateFrame(entryType, module);
         InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
         _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
+        _processes.Add(_mainProcess);
         _current = _mainProcess;
         _frame = entryFrame;
         _pc = module.EntryPc;
@@ -151,7 +156,19 @@ public sealed class DisVm
                 var inst = p.Module.Instructions[_pc];
                 _pc++;
                 _executed++;
-                Execute(inst);
+                try
+                {
+                    Execute(inst);
+                }
+                catch (DisRuntimeException ex)
+                {
+                    var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
+                    _faults.Add(fault);
+                    ProgFaulted?.Invoke(this, fault);
+                    if (ReferenceEquals(p, _mainProcess))
+                        throw;
+                    p.State = ProcessState.Done; // isolate the fault to this Prog
+                }
                 SaveProcess(p);
             }
 
@@ -208,6 +225,36 @@ public sealed class DisVm
     }
 
     /// <summary>
+    /// Runs a full collection with live Progs as roots: every non-Done Prog's
+    /// frame chain, module data and blocked channel are scanned. Channel
+    /// buffers and blocked sender values are traced by the heap.
+    /// </summary>
+    public void CollectGarbage()
+    {
+        var roots = new List<DisHeapObject?>();
+        var raw = new List<(byte[] Data, DisTypeDescriptor Type)>();
+        foreach (var p in _processes)
+        {
+            if (p.State == ProcessState.Done) continue;
+            if (p.Channel is not null) roots.Add(p.Channel);
+
+            var frame = p.Frame;
+            var seen = new HashSet<int>();
+            while (frame is not null && seen.Add(frame.Handle))
+            {
+                raw.Add((frame.Data, frame.Type));
+                frame = frame.SavedFp >= 0 && _frames.TryGetValue(frame.SavedFp, out var caller)
+                    ? caller : null;
+            }
+
+            var mpType = p.Module.GetType(0);
+            if (mpType is not null && p.Mp.Length > 0)
+                raw.Add((p.Mp, mpType));
+        }
+        Heap.CollectWithRawRoots(roots, raw);
+    }
+
+    /// <summary>
     /// Sleeps the currently running process on the virtual-time sleep queue.
     /// Intended for native module functions (Sys->sleep).
     /// </summary>
@@ -221,6 +268,15 @@ public sealed class DisVm
     }
 
     public long CurrentTimeMs => _clockMs;
+
+    /// <summary>Faults raised by spawned Progs during the last Run.</summary>
+    public IReadOnlyList<DisProgFaultEventArgs> Faults => _faults;
+
+    /// <summary>
+    /// Raised when a spawned Prog faults. The Prog is terminated and sibling
+    /// Progs continue; a fault in the initial Prog is rethrown after this event.
+    /// </summary>
+    public event EventHandler<DisProgFaultEventArgs>? ProgFaulted;
 
     /// <summary>
     /// Creates and initialises a module-data instance (MP) from the loader's
@@ -821,7 +877,8 @@ public sealed class DisVm
     {
         int h = RdP(a);
         if (Heap.Resolve(h) is not DisString s)
-            throw new DisRuntimeException("string operand is not a string");
+            throw new DisRuntimeException(
+                $"string operand is not a string (handle {h}, {Heap.Resolve(h)?.GetType().Name ?? "nil"})");
         return s;
     }
 
@@ -1204,6 +1261,7 @@ public sealed class DisVm
                 Array.Copy(sourceFrame.Data, childFrame.Data, sourceFrame.Data.Length);
                 childFrame.SavedFp = -1;
                 var child = new DisProcess(_nextPid++, sourceFrame.Module, _mp, childFrame, Target(inst));
+                _processes.Add(child);
                 _ready.Enqueue(child);
                 return;
             }
@@ -1244,7 +1302,13 @@ public sealed class DisVm
                 return;
             }
             case Opcode.IJMP: _pc = Target(inst); return;
-            case Opcode.IEXIT: _halted = true; _exitCode = 0; return;
+            case Opcode.IEXIT:
+                // EXIT ends the current Prog. Only the initial Prog ends the VM.
+                if (ReferenceEquals(_current, _mainProcess))
+                    _halted = true;
+                else if (_current is not null)
+                    _current.State = ProcessState.Done;
+                return;
 
             default:
                 throw new DisExecutionException(inst.Index, inst.Op,

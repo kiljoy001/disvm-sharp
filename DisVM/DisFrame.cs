@@ -27,6 +27,23 @@ public sealed class DisFrame
     internal ModuleInstance? Instance { get; set; }
 }
 
+/// <summary>A fault reported by one Prog without stopping sibling Progs.</summary>
+public sealed class DisProgFaultEventArgs : EventArgs
+{
+    internal DisProgFaultEventArgs(int progId, int pc, int opcode, string message)
+    {
+        ProgId = progId;
+        Pc = pc;
+        Opcode = opcode;
+        Message = message;
+    }
+
+    public int ProgId { get; }
+    public int Pc { get; }
+    public int Opcode { get; }
+    public string Message { get; }
+}
+
 /// <summary>
 /// Outcome of one <see cref="DisVm.Run"/>: exit code, instruction count and
 /// the entry frame (whose data holds results written by the program).

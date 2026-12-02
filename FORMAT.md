@@ -230,11 +230,18 @@ the exact families.
 
 ## 8. Scheduler and channels (slice d)
 
-Dis processes are cooperative. The run queue is FIFO and a process runs for
-`Quantum` instructions (default 2048, `PQUANTA` in interp.h) before going to
-the tail. `SPAWN` copies the source frame (stack.c:10-46 `newstack`), gives the
-child a fresh process record, and starts it at the branch target; only the
-initial process ends the VM on `RET`, spawned processes become `Done`.
+Dis processes are cooperative. The run queue is FIFO and a process runs until
+it blocks, exits, or exhausts `Quantum` instructions (default 2048, `PQUANTA`
+in interp.h), then it goes to the tail. This matches the observable C rule; the
+one simplification is that native Sys calls run synchronously and are not
+preempted mid-call.
+
+`SPAWN` copies the source frame (stack.c:10-46 `newstack`), gives the child a
+fresh process record, and starts it at the branch target. `RET` and `EXIT` end
+the *current* Prog: a spawned Prog becomes `Done`, while the initial Prog ends
+the VM. A spawned Prog that faults is reported through
+`DisVm.ProgFaulted`/`DisVm.Faults` and terminated; sibling Progs continue. A
+fault in the initial Prog is reported and then rethrown.
 
 `ISEND`/`IRECV` operate on typed channels (`include/interp.h` Channel):
 
@@ -242,18 +249,28 @@ initial process ends the VM on `RET`, spawned processes become `Done`.
 * capacity n buffers n copies of the element descriptor's `size` bytes;
 * blocked senders/receivers are woken FIFO, and a freed buffer slot admits the
   oldest blocked sender;
-* channel buffers are scanned by the element pointer map during GC.
+* values are copied by descriptor size, so pointer values remain heap handles.
+
+Dis has **no channel close operation**; there is no "closed/exhausted" state.
+An empty channel blocks receivers, a full unbuffered channel blocks senders,
+and a nil channel reference is a typed fault.
 
 `NEWCB/W/L/F/P` create built-in typed channels, `NEWCM/NEWCMP` dynamic and
-module-typed ones. A non-blocking ALT selection helper
-(`DisVm.TrySelectReceive`) picks the first ready receive case in declaration
-order. Bytecode `IALT` itself is **not implemented**: the compiler's Alt table
-stores raw frame addresses produced by `LEA`, so it is blocked on `LEA`
-support and is reported as a typed runtime error.
+module-typed ones. ALT selection picks the first *ready* case in declaration
+order and consumes nothing from unready cases. The rule is implemented by
+`DisVm.TrySelectReceive`; bytecode `IALT`/`INBALT` are still unimplemented and
+fault with `DisExecutionException` (the compiler Alt-table layout is the
+remaining work, not `LEA`, which is implemented).
 
-Sleeping is a virtual-time queue (`SleepCurrent` + `AdvanceClock`); it has no
-Dis opcode because Limbo reaches sleep through `Sys->sleep`, which drives it
-from the native Sys module in slice (e).
+GC roots include every non-Done Prog's frame chain, module data, blocked
+channel, channel buffers and blocked senders' pending values;
+`DisVm.CollectGarbage()` performs a full collection with those roots.
+
+Sleeping is a virtual-time queue (`SleepCurrent` + `AdvanceClock`). One tick is
+one virtual millisecond; the scheduler advances the clock only when no Prog is
+runnable, so a sleeping Prog consumes no instructions and tests never depend on
+wall-clock time. Limbo reaches sleep through `Sys->sleep`, which drives this
+queue.
 
 ## 9. Native Sys and module linkage (slice e)
 
