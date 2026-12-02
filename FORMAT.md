@@ -158,7 +158,31 @@ implementation serves both modes; `-1` is Dis `H` (nil).
   Dis `int` is 32-bit and sign-extended into a word slot (`xec.c:30-35`);
   `big` and `real` are always 8 bytes.
 
-## 7. Out of scope for v1
+## 7. Interpreter core (slice c)
+
+`DisVm` runs the parsed instruction stream. Frames and MP are byte arrays;
+operands are byte offsets. Frame slots 0-4 are `REGLINK`, `REGFRAME`,
+`REGMOD`, `REGTYPE`, `REGRET` (`isa.h:219-224`); locals follow. Direct
+addressing (`AMP`, `AFP`, `AIMM`) and `AIND|AMP`/`AIND|AFP` indirection into
+arrays/adts are implemented; absent operands use `AXXX` (3) exactly as dec.c
+expects. `AXNON` aliases middle to destination, `AXIMM` uses an immediate
+scratch slot, `AXINF`/`AXINM` address the current frame / module data.
+
+Implemented families (semantics at family level, cited in `DisVm.cs`):
+loads/stores/moves, byte/word/big/real arithmetic and bitwise/shift/logic,
+conversions, all integer/real/string branches, `JMP`, `FRAME`/`CALL`/`RET`,
+`NEW*`/`NEWA*`, `LENA`/`LENC`/`LENL`, `EXIT`. Module data is materialised from
+the loader's data records (`DEFB/W/S/F/L`, `DEFA`/`DIND`/`DAPOP`), with pointer
+slots initialised to `H` first.
+
+Not yet implemented (typed `DisRuntimeException`, never silent): `ILOAD`/
+`MCALL`/`MFRAME`/`MSPAWN`, `SPAWN`, `ALT`/`SEND`/`RECV`, `CASE`/`GOTO`,
+`LEA`/`INDX`/slice, list cons/head/tail, string indexing, channels, and the
+newer `MULX`/`DIVX`/`EXP` group. Modules can be loaded and resolved by name
+through `DisVm.LoadModule`/`RegisterModule`; opcode-level dynamic linkage and
+the native Sys module arrive in slice (e).
+
+## 8. Out of scope for v1
 
 * No JIT: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
   until a compiler exists; this is a documented v1 limitation.

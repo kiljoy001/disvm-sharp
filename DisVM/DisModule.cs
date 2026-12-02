@@ -88,6 +88,7 @@ public sealed class DisModule
     }
 
     public string Source { get; }
+    internal byte[] Image { get; private set; } = Array.Empty<byte>();
     public WordSize WordSize { get; }
     public int Magic { get; }
     public bool IsSigned { get; }
@@ -103,6 +104,9 @@ public sealed class DisModule
     public int ExternalLinkCount => _externalLinks.Count;
     public int LdtImportCount { get; }
     public int ExceptionCount { get; }
+
+    /// <summary>Type descriptor by its in-file id (load.c m->type[id]).</summary>
+    public DisTypeDescriptor? GetType(int id) => _types.FirstOrDefault(t => t.Id == id);
 
     public IReadOnlyList<DisInstruction> Instructions => _instructions;
     public IReadOnlyList<DisTypeDescriptor> Types => _types;
@@ -415,7 +419,7 @@ public sealed class DisModule
                 throw r.Error("bad descriptor for module data");
         }
 
-        return new DisModule(
+        var module = new DisModule(
             source, wordSize, magic, signed, rt, ss, dsize, entryPc, entryType,
             codeStart, codeByteLength,
             typeStart, typeLength,
@@ -425,5 +429,7 @@ public sealed class DisModule
             excStart, excLength,
             name, instructions, types, dataRecords, links,
             ldtImportCount, exceptionCount);
+        module.Image = image;
+        return module;
     }
 }
