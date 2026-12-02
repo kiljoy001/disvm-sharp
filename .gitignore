@@ -1,6 +1,16 @@
+# Build output
 bin/
 obj/
-*.user
-.vs/
+artifacts/
 TestResults/
+
+# IDE / user state
+.vs/
+.idea/
+*.user
+*.suo
+*.userprefs
+
+# Tooling scratch
 .scratch/
+BenchmarkDotNet.Artifacts/
