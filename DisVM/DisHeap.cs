@@ -66,6 +66,14 @@ public sealed class DisHeap
         return Add(new DisModuleRef(name), 0);
     }
 
+    /// <summary>Allocate a typed channel. Capacity is in values, not bytes.</summary>
+    public DisChannel NewChannel(DisTypeDescriptor? elementType, int capacity)
+    {
+        if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+        int size = elementType?.Size ?? 0;
+        return Add(new DisChannel(elementType, size, capacity), Math.Max(size, 0));
+    }
+
     /// <summary>Mark from the given roots and free every unreachable object.</summary>
     public void Collect(params DisHeapObject?[] roots)
     {
@@ -145,6 +153,17 @@ public sealed class DisHeap
                 if (l.Head.Reference is not null)
                     yield return l.Head.Reference.Handle;
                 break;
+            case DisChannel c when c.ElementType is not null:
+            {
+                int elemSlots = c.ElementType.Size / Layout.WordBytes;
+                foreach (var value in c.Buffer)
+                {
+                    for (int slot = 0; slot < elemSlots; slot++)
+                        if (Layout.IsPointerSlot(c.ElementType, slot))
+                            yield return Layout.ReadHandle(value, slot * Layout.WordBytes);
+                }
+                break;
+            }
         }
     }
 

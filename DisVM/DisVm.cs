@@ -19,15 +19,25 @@ public sealed class DisVm
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
 
+    private readonly Queue<DisProcess> _ready = new();
+    private readonly List<DisProcess> _sleeping = new();
+
     private DisModule? _module;
     private byte[] _mp = Array.Empty<byte>();
     private DisFrame? _frame;
     private int _nextFrame;
+    private int _nextPid;
     private int _pc;
     private long _budget;
     private long _executed;
     private bool _halted;
     private int _exitCode;
+    private DisProcess? _current;
+    private DisProcess? _mainProcess;
+    private long _clockMs;
+
+    /// <summary>Cooperative scheduling quantum (interp.h PQUANTA = 2048).</summary>
+    public int Quantum { get; set; } = 2048;
 
     public DisVm(WordSize wordSize, TextWriter? output = null)
     {
@@ -62,32 +72,116 @@ public sealed class DisVm
         _module = module;
         _mp = CreateModuleData(module);
         _frames.Clear();
+        _ready.Clear();
+        _sleeping.Clear();
         _nextFrame = 0;
+        _nextPid = 0;
         _executed = 0;
         _budget = instructionBudget;
         _halted = false;
         _exitCode = 0;
+        _clockMs = 0;
 
         var entryType = module.GetType(module.EntryType)
             ?? throw new DisRuntimeException($"module {module.Name} has no entry frame type");
-        _frame = AllocateFrame(entryType, module);
+        var entryFrame = AllocateFrame(entryType, module);
+        _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
+        _current = _mainProcess;
+        _frame = entryFrame;
         _pc = module.EntryPc;
+        _ready.Enqueue(_mainProcess);
 
         while (!_halted)
         {
-            if (_pc < 0 || _pc >= module.InstructionCount)
-                throw new DisRuntimeException($"pc {_pc} outside module code");
-            if (_budget-- <= 0)
-                throw new DisRuntimeException("instruction budget exceeded");
+            if (_ready.Count == 0)
+            {
+                if (!AdvanceClock())
+                    break; // no runnable and no sleeper: all processes blocked/done
+                continue;
+            }
 
-            var inst = module.Instructions[_pc];
-            _pc++;
-            _executed++;
-            Execute(inst);
+            var p = _ready.Dequeue();
+            _current = p;
+            LoadProcess(p);
+            p.State = ProcessState.Running;
+
+            int quantum = Quantum;
+            while (quantum-- > 0 && p.State == ProcessState.Running && !_halted)
+            {
+                if (_pc < 0 || _pc >= p.Module.InstructionCount)
+                    throw new DisRuntimeException($"pc {_pc} outside module code");
+                if (_budget-- <= 0)
+                    throw new DisRuntimeException("instruction budget exceeded");
+
+                var inst = p.Module.Instructions[_pc];
+                _pc++;
+                _executed++;
+                Execute(inst);
+                SaveProcess(p);
+            }
+
+            if (p.State == ProcessState.Running)
+            {
+                p.State = ProcessState.Ready;
+                _ready.Enqueue(p);
+            }
         }
 
-        return new DisExecutionResult(_frame!, _exitCode, _executed, new Dictionary<int, DisFrame>(_frames));
+        var resultFrame = _mainProcess.Frame;
+        return new DisExecutionResult(resultFrame, _exitCode, _executed, new Dictionary<int, DisFrame>(_frames));
     }
+
+    private void LoadProcess(DisProcess p)
+    {
+        _module = p.Module;
+        _mp = p.Mp;
+        _frame = p.Frame;
+        _pc = p.Pc;
+    }
+
+    private void SaveProcess(DisProcess p)
+    {
+        p.Pc = _pc;
+        p.Frame = _frame!;
+        p.Mp = _mp;
+        p.Module = _module!;
+    }
+
+    /// <summary>Advance the virtual clock to the next sleeper and wake due procs.</summary>
+    private bool AdvanceClock()
+    {
+        if (_sleeping.Count == 0) return false;
+        _clockMs = _sleeping.Min(p => p.WakeAtMs);
+        for (int i = _sleeping.Count - 1; i >= 0; i--)
+        {
+            if (_sleeping[i].WakeAtMs <= _clockMs)
+            {
+                var p = _sleeping[i];
+                _sleeping.RemoveAt(i);
+                Wake(p);
+            }
+        }
+        return true;
+    }
+
+    private void Wake(DisProcess p)
+    {
+        if (p.State == ProcessState.Done) return;
+        p.State = ProcessState.Ready;
+        _ready.Enqueue(p);
+    }
+
+    /// <summary>Sleep the running process on the virtual-time sleep queue.</summary>
+    public void SleepCurrent(int milliseconds)
+    {
+        if (milliseconds < 0) milliseconds = 0;
+        var p = _current ?? throw new DisRuntimeException("sleep outside a process");
+        p.State = ProcessState.Sleeping;
+        p.WakeAtMs = _clockMs + milliseconds;
+        _sleeping.Add(p);
+    }
+
+    public long CurrentTimeMs => _clockMs;
 
     /// <summary>Create and initialise a module-data instance (MP).</summary>
     public byte[] CreateModuleData(DisModule module)
@@ -212,6 +306,159 @@ public sealed class DisVm
             throw new DisFormatException("module data initialiser out of range");
     }
 
+    // --- channels and process communication ---------------------------------
+
+    private void NewChannel(DisInstruction inst, DisTypeDescriptor elementType)
+    {
+        int capacity = (inst.Add & 0xC0) != 0 ? RdW(Middle(inst)) : 0;
+        var c = Heap.NewChannel(elementType, capacity);
+        WrP(Destination(inst), c.Handle);
+    }
+
+    private DisTypeDescriptor BuiltinByte() => Builtin(1, Array.Empty<byte>());
+    private DisTypeDescriptor BuiltinWord() => Builtin(Layout.WordBytes, Array.Empty<byte>());
+    private DisTypeDescriptor BuiltinBig() => Builtin(8, Array.Empty<byte>());
+    private DisTypeDescriptor BuiltinReal() => Builtin(8, Array.Empty<byte>());
+    private DisTypeDescriptor BuiltinPointer() => Builtin(Layout.WordBytes, new byte[] { 0x80 });
+
+    private static DisTypeDescriptor Builtin(int size, byte[] map) => new()
+    {
+        Id = -1,
+        Size = size,
+        PointerMap = map,
+        FileOffset = 0,
+    };
+
+    private DisChannel GetChannel(Addr addr)
+    {
+        int h = RdP(addr);
+        if (Heap.Resolve(h) is not DisChannel c)
+            throw new DisRuntimeException("operand is not a channel");
+        return c;
+    }
+
+    private static byte[] CopyValue(Addr addr, int size)
+    {
+        if (addr.Buffer is null || addr.Offset < 0 || size < 0 ||
+            addr.Offset > addr.Buffer.Length - size)
+            throw new DisRuntimeException("channel value out of range");
+        var value = new byte[size];
+        Array.Copy(addr.Buffer, addr.Offset, value, 0, size);
+        return value;
+    }
+
+    private static void StoreValue(Addr addr, byte[] value)
+    {
+        if (addr.Buffer is null || addr.Offset < 0 || value.Length < 0 ||
+            addr.Offset > addr.Buffer.Length - value.Length)
+            throw new DisRuntimeException("channel destination out of range");
+        Array.Copy(value, 0, addr.Buffer, addr.Offset, value.Length);
+    }
+
+    /// <summary>ISEND: source is the value, destination is the channel.</summary>
+    private void DoSend(Addr valueAddr, Addr channelAddr)
+    {
+        var c = GetChannel(channelAddr);
+        var value = CopyValue(valueAddr, c.ElementSize);
+
+        if (c.RecvQueue.Count > 0)
+        {
+            var r = c.RecvQueue.Dequeue();
+            if (r.RecvBuffer is null)
+                throw new DisRuntimeException("blocked receiver has no buffer");
+            Array.Copy(value, 0, r.RecvBuffer, r.RecvOffset, value.Length);
+            r.RecvBuffer = null;
+            r.Channel = null;
+            Wake(r);
+            return;
+        }
+
+        if (c.Buffer.Count < c.Capacity)
+        {
+            c.Buffer.Add(value);
+            return;
+        }
+
+        var p = _current ?? throw new DisRuntimeException("send outside a process");
+        p.State = ProcessState.Send;
+        p.Channel = c;
+        p.PendingValue = value;
+        c.SendQueue.Enqueue(p);
+    }
+
+    /// <summary>IRECV: source is the channel, destination receives the value.</summary>
+    private void DoRecv(Addr channelAddr, Addr destAddr)
+    {
+        var c = GetChannel(channelAddr);
+
+        if (c.SendQueue.Count > 0)
+        {
+            var s = c.SendQueue.Dequeue();
+            StoreValue(destAddr, s.PendingValue!);
+            s.PendingValue = null;
+            s.Channel = null;
+            Wake(s);
+            return;
+        }
+
+        if (c.Buffer.Count > 0)
+        {
+            StoreValue(destAddr, c.Buffer[0]);
+            c.Buffer.RemoveAt(0);
+            AdmitSender(c);
+            return;
+        }
+
+        var p = _current ?? throw new DisRuntimeException("recv outside a process");
+        p.State = ProcessState.Recv;
+        p.Channel = c;
+        p.RecvBuffer = destAddr.Buffer;
+        p.RecvOffset = destAddr.Offset;
+        c.RecvQueue.Enqueue(p);
+    }
+
+    private void AdmitSender(DisChannel c)
+    {
+        if (c.Capacity == 0 || c.Buffer.Count >= c.Capacity || c.SendQueue.Count == 0)
+            return;
+        var s = c.SendQueue.Dequeue();
+        c.Buffer.Add(s.PendingValue!);
+        s.PendingValue = null;
+        s.Channel = null;
+        Wake(s);
+    }
+
+    /// <summary>
+    /// Non-blocking ALT selection over receive cases, in declaration order.
+    /// Returns the first ready case index, or -1. (Bytecode IALT needs the
+    /// compiler's Alt table + LEA; that is deferred and reported as such.)
+    /// </summary>
+    public int TrySelectReceive(IReadOnlyList<DisChannel> channels, out byte[]? value)
+    {
+        for (int i = 0; i < channels.Count; i++)
+        {
+            var c = channels[i];
+            if (c.SendQueue.Count > 0)
+            {
+                var s = c.SendQueue.Dequeue();
+                value = s.PendingValue;
+                s.PendingValue = null;
+                s.Channel = null;
+                Wake(s);
+                return i;
+            }
+            if (c.Buffer.Count > 0)
+            {
+                value = c.Buffer[0];
+                c.Buffer.RemoveAt(0);
+                AdmitSender(c);
+                return i;
+            }
+        }
+        value = null;
+        return -1;
+    }
+
     // --- operand addressing -------------------------------------------------
 
     private readonly struct Addr
@@ -278,6 +525,8 @@ public sealed class DisVm
         int handle = Layout.ReadHandle(buffer, baseOffset);
         if (handle < 0)
             throw new DisRuntimeException("nil pointer in indirect addressing");
+        if (_frames.TryGetValue(handle, out var frame))
+            return new Addr(frame.Data, displacement);
         var obj = Heap.Resolve(handle)
             ?? throw new DisRuntimeException($"stale heap handle {handle}");
         return obj switch
@@ -509,6 +758,36 @@ public sealed class DisVm
                 WrP(Destination(inst), a.Handle); return;
             }
 
+            // channels: xec.c:457-524, 949-1025
+            case Opcode.INEWCB: NewChannel(inst, BuiltinByte()); return;
+            case Opcode.INEWCW: NewChannel(inst, BuiltinWord()); return;
+            case Opcode.INEWCF: NewChannel(inst, BuiltinReal()); return;
+            case Opcode.INEWCL: NewChannel(inst, BuiltinBig()); return;
+            case Opcode.INEWCP: NewChannel(inst, BuiltinPointer()); return;
+            case Opcode.INEWCM:
+            {
+                int capacity = (inst.Add & 0xC0) != 0 ? RdW(Middle(inst)) : 0;
+                int size = RdW(Source(inst));
+                var c = Heap.NewChannel(new DisTypeDescriptor
+                {
+                    Id = -1, Size = size, PointerMap = Array.Empty<byte>(), FileOffset = 0,
+                }, capacity);
+                WrP(Destination(inst), c.Handle); return;
+            }
+            case Opcode.INEWCMP:
+            {
+                int capacity = (inst.Add & 0xC0) != 0 ? RdW(Middle(inst)) : 0;
+                int ti = RdW(Source(inst));
+                var et = _frame!.Module.GetType(ti)
+                    ?? throw new DisRuntimeException($"NEWCMP unknown type {ti}");
+                var c = Heap.NewChannel(et, capacity);
+                WrP(Destination(inst), c.Handle); return;
+            }
+            case Opcode.ISEND:
+                DoSend(Source(inst), Destination(inst)); return;
+            case Opcode.IRECV:
+                DoRecv(Source(inst), Destination(inst)); return;
+
             // frames/calls: xec.c:340-396, 657-725
             case Opcode.IFRAME:
             {
@@ -516,6 +795,18 @@ public sealed class DisVm
                 var t = _frame!.Module.GetType(ti)
                     ?? throw new DisRuntimeException($"FRAME unknown type {ti}");
                 WrP(Destination(inst), AllocateFrame(t, _frame.Module).Handle); return;
+            }
+            case Opcode.ISPAWN:
+            {
+                int h = RdP(Source(inst));
+                if (!_frames.TryGetValue(h, out var sourceFrame))
+                    throw new DisRuntimeException("SPAWN source is not a frame");
+                var childFrame = AllocateFrame(sourceFrame.Type, sourceFrame.Module);
+                Array.Copy(sourceFrame.Data, childFrame.Data, sourceFrame.Data.Length);
+                childFrame.SavedFp = -1;
+                var child = new DisProcess(_nextPid++, sourceFrame.Module, _mp, childFrame, Target(inst));
+                _ready.Enqueue(child);
+                return;
             }
             case Opcode.ICALL:
             {
@@ -533,7 +824,13 @@ public sealed class DisVm
                 var f = _frame!;
                 if (f.SavedFp < 0)
                 {
-                    _halted = true;
+                    // Only the initial process ends the VM; a spawned process
+                    // simply terminates (xec.c:696-725 leaves the scheduler to
+                    // delprog the finished Prog).
+                    if (ReferenceEquals(_current, _mainProcess))
+                        _halted = true;
+                    else if (_current is not null)
+                        _current.State = ProcessState.Done;
                     return;
                 }
                 if (!_frames.TryGetValue(f.SavedFp, out var caller))

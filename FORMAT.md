@@ -182,7 +182,34 @@ newer `MULX`/`DIVX`/`EXP` group. Modules can be loaded and resolved by name
 through `DisVm.LoadModule`/`RegisterModule`; opcode-level dynamic linkage and
 the native Sys module arrive in slice (e).
 
-## 8. Out of scope for v1
+## 8. Scheduler and channels (slice d)
+
+Dis processes are cooperative. The run queue is FIFO and a process runs for
+`Quantum` instructions (default 2048, `PQUANTA` in interp.h) before going to
+the tail. `SPAWN` copies the source frame (stack.c:10-46 `newstack`), gives the
+child a fresh process record, and starts it at the branch target; only the
+initial process ends the VM on `RET`, spawned processes become `Done`.
+
+`ISEND`/`IRECV` operate on typed channels (`include/interp.h` Channel):
+
+* capacity 0 is a rendezvous; a sender blocks until a receiver takes the value;
+* capacity n buffers n copies of the element descriptor's `size` bytes;
+* blocked senders/receivers are woken FIFO, and a freed buffer slot admits the
+  oldest blocked sender;
+* channel buffers are scanned by the element pointer map during GC.
+
+`NEWCB/W/L/F/P` create built-in typed channels, `NEWCM/NEWCMP` dynamic and
+module-typed ones. A non-blocking ALT selection helper
+(`DisVm.TrySelectReceive`) picks the first ready receive case in declaration
+order. Bytecode `IALT` itself is **not implemented**: the compiler's Alt table
+stores raw frame addresses produced by `LEA`, so it is blocked on `LEA`
+support and is reported as a typed runtime error.
+
+Sleeping is a virtual-time queue (`SleepCurrent` + `AdvanceClock`); it has no
+Dis opcode because Limbo reaches sleep through `Sys->sleep`, which drives it
+from the native Sys module in slice (e).
+
+## 9. Out of scope for v1
 
 * No JIT: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
   until a compiler exists; this is a documented v1 limitation.

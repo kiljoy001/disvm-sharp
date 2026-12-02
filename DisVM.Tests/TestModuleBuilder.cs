@@ -27,6 +27,7 @@ public sealed class TestModuleBuilder
     }
 
     public int Word => _w;
+    public int InstructionCount => _instructionCount;
 
     public int AddType(int size, params byte[] map)
     {
@@ -120,6 +121,32 @@ public sealed class TestModuleBuilder
 
     public void Call(int frameSlotOffset, int target)
         => Emit(Opcode.ICALL, Add(AXNON, AFP, AIMM), frameSlotOffset, target);
+
+    public void Spawn(int frameSlotOffset, int target)
+        => Emit(Opcode.ISPAWN, Add(AXNON, AFP, AIMM), frameSlotOffset, target);
+
+    public void Newcw(int capacity, int dstOffset)
+        => Emit(Opcode.INEWCW, Add(AXIMM, 3 /*AXXX*/, AFP), capacity, dstOffset);
+
+    public void NewcwMp(int capacity, int mpOffset)
+        => Emit(Opcode.INEWCW, Add(AXIMM, 3 /*AXXX*/, AMP), capacity, mpOffset);
+
+    public void Send(int valueOffset, int channelOffset)
+        => Emit(Opcode.ISEND, Add(AXNON, AFP, AFP), valueOffset, channelOffset);
+
+    public void Recv(int channelOffset, int valueOffset)
+        => Emit(Opcode.IRECV, Add(AXNON, AFP, AFP), channelOffset, valueOffset);
+
+    public void RecvMp(int mpChannelOffset, int valueOffset)
+        => Emit(Opcode.IRECV, Add(AXNON, AMP, AFP), mpChannelOffset, valueOffset);
+
+    /// <summary>MOVW MP[src] -> frame[baseSlot]+disp, i.e. through a frame pointer.</summary>
+    public void MovwMpToFrameIndirect(int mpOffset, int baseSlotOffset, int dstOffset)
+        => Emit(Opcode.IMOVW, Add(AXNON, AMP, 5 /*AIND|AFP*/), mpOffset, baseSlotOffset, dstOffset);
+
+    /// <summary>MOVW immediate -> frame[baseSlot]+disp through a frame pointer.</summary>
+    public void MovwImmToFrameIndirect(int value, int baseSlotOffset, int dstOffset)
+        => Emit(Opcode.IMOVW, Add(AXNON, AIMM, 5 /*AIND|AFP*/), value, baseSlotOffset, dstOffset);
 
     public void Ret() => Emit(Opcode.IRET, 0x3b); // AXXX|AXXX: no operands
 
