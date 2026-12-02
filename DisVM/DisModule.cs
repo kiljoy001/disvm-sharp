@@ -111,6 +111,10 @@ public sealed class DisModule
     /// <summary>Type descriptor by its in-file id (load.c m->type[id]).</summary>
     public DisTypeDescriptor? GetType(int id) => _types.FirstOrDefault(t => t.Id == id);
 
+    /// <summary>Raw payload bytes for a data-initialiser record.</summary>
+    public ReadOnlySpan<byte> GetDataPayload(DisDataRecord record)
+        => Image.AsSpan(record.PayloadOffset, record.PayloadLength);
+
     public IReadOnlyList<DisInstruction> Instructions => _instructions;
     public IReadOnlyList<DisTypeDescriptor> Types => _types;
     public IReadOnlyList<DisDataRecord> DataRecords => _dataRecords;
@@ -131,12 +135,15 @@ public sealed class DisModule
     public int ExceptionOffset { get; }
     public int ExceptionLength { get; }
 
+    /// <summary>Loads and parses a .dis file in the given word-size ABI.</summary>
+    /// <exception cref="DisFormatException">Bad magic, truncation or malformed section.</exception>
     public static DisModule Load(string path, WordSize wordSize)
     {
         var bytes = File.ReadAllBytes(path);
         return Load(bytes, wordSize, path);
     }
 
+    /// <summary>Parses a .dis image from a stream in the given word-size ABI.</summary>
     public static DisModule Load(Stream stream, WordSize wordSize, string source = "<stream>")
     {
         if (stream is null) throw new ArgumentNullException(nameof(stream));
@@ -145,6 +152,8 @@ public sealed class DisModule
         return Load(ms.ToArray(), wordSize, source);
     }
 
+    /// <summary>Parses an in-memory .dis image in the given word-size ABI.</summary>
+    /// <exception cref="DisFormatException">Bad magic, truncation or malformed section.</exception>
     public static DisModule Load(byte[] image, WordSize wordSize, string source = "<bytes>")
     {
         if (image is null) throw new ArgumentNullException(nameof(image));

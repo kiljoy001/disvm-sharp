@@ -12,6 +12,37 @@ public sealed class DisTypeDescriptor
     public required int Size { get; init; }
     public required byte[] PointerMap { get; init; }
     public required int FileOffset { get; init; }
+
+    /// <summary>Decode the raw pointer map into word-size-specific member offsets.</summary>
+    public DisTypeLayout Decode(WordLayout layout) => new(this, layout);
+}
+
+/// <summary>
+/// A descriptor interpreted for one word size: byte size, slot count and the
+/// exact byte offsets of pointer members (heap.c:242-256, 336-360).
+/// </summary>
+public sealed class DisTypeLayout
+{
+    internal DisTypeLayout(DisTypeDescriptor type, WordLayout layout)
+    {
+        Type = type;
+        WordSize = layout.WordSize;
+        WordBytes = layout.WordBytes;
+        Size = type.Size;
+        SlotCount = type.Size / layout.WordBytes;
+        var pointers = new List<int>();
+        for (int slot = 0; slot < SlotCount; slot++)
+            if (layout.IsPointerSlot(type, slot))
+                pointers.Add(slot * layout.WordBytes);
+        PointerOffsets = pointers;
+    }
+
+    public DisTypeDescriptor Type { get; }
+    public WordSize WordSize { get; }
+    public int WordBytes { get; }
+    public int Size { get; }
+    public int SlotCount { get; }
+    public IReadOnlyList<int> PointerOffsets { get; }
 }
 
 /// <summary>

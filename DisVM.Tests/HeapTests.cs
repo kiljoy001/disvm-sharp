@@ -165,6 +165,71 @@ public class HeapTests
     }
 
     [Fact]
+    public void Descriptor_member_pointers_decode_per_word_size()
+    {
+        var t32 = Cat32().Types[0]; // module data: 48 bytes, map ff f0
+        var t64 = Cat64().Types[0]; // module data: 96 bytes, same map
+        var d32 = t32.Decode(new WordLayout(WordSize.Bits32));
+        var d64 = t64.Decode(new WordLayout(WordSize.Bits64));
+
+        Assert.Equal(48, d32.Size);
+        Assert.Equal(96, d64.Size);
+        Assert.Equal(12, d32.PointerOffsets.Count);
+        Assert.Equal(12, d64.PointerOffsets.Count);
+        Assert.Equal(0, d32.PointerOffsets[0]);
+        Assert.Equal(44, d32.PointerOffsets[^1]);
+        Assert.Equal(0, d64.PointerOffsets[0]);
+        Assert.Equal(88, d64.PointerOffsets[^1]);
+        Assert.NotEqual(d32.PointerOffsets[^1], d64.PointerOffsets[^1]);
+    }
+
+    [Fact]
+    public void Module_data_initialises_strings_from_real_data_records()
+    {
+        var module = Cat64();
+        var vm = new DisVm(WordSize.Bits64);
+        var mp = vm.CreateModuleData(module);
+
+        var strings = module.DataRecords.Where(r => r.Kind == 3).ToList();
+        Assert.NotEmpty(strings);
+        foreach (var rec in strings)
+        {
+            int handle = vm.Layout.ReadHandle(mp, rec.TargetOffset);
+            var s = Assert.IsType<DisString>(vm.Heap.Resolve(handle));
+            var expected = module.GetDataPayload(rec).ToArray();
+            Assert.Equal(expected, s.Bytes);
+        }
+    }
+
+    [Fact]
+    public void Nested_adt_and_array_of_pointers_are_traced()
+    {
+        var heap = new DisHeap(WordSize.Bits64);
+        var nested = new DisTypeDescriptor
+        {
+            Id = 0, Size = 16, PointerMap = new byte[] { 0xc0 }, FileOffset = 0, // slots 0,1
+        };
+        var parent = heap.AllocateAdt(nested);
+        var child = heap.AllocateAdt(nested);
+        var grand = heap.NewString("grandchild");
+        var array = heap.AllocateArray(nested, 2);
+
+        heap.SetPointer(child, 0, grand);
+        heap.SetPointer(parent, 0, child);
+        heap.SetArrayPointer(array, 1, 0, child);
+
+        heap.Collect(parent, array);
+        Assert.True(heap.IsAlive(child));
+        Assert.True(heap.IsAlive(grand));
+
+        heap.SetPointer(parent, 0, null);
+        heap.SetArrayPointer(array, 1, 0, null);
+        heap.Collect(parent, array);
+        Assert.False(heap.IsAlive(child));
+        Assert.False(heap.IsAlive(grand));
+    }
+
+    [Fact]
     public void Freeing_and_reusing_handles_keeps_live_objects_valid()
     {
         var heap = new DisHeap(WordSize.Bits64);
