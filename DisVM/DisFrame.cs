@@ -1,11 +1,5 @@
 namespace DisVM;
 
-/// <summary>A runtime error raised by the Dis interpreter (Dis "error").</summary>
-public sealed class DisRuntimeException : Exception
-{
-    public DisRuntimeException(string message) : base(message) { }
-}
-
 /// <summary>
 /// One activation frame. Layout follows include/interp.h Frame plus the
 /// REGLINK/REGFRAME/REGMOD/REGTYPE/REGRET slots (isa.h:219-224): the first
@@ -40,16 +34,21 @@ public sealed class DisFrame
 public sealed class DisExecutionResult
 {
     internal DisExecutionResult(DisFrame entryFrame, int exitCode, long instructions,
-        IReadOnlyDictionary<int, DisFrame> frames)
+        byte[] moduleData, IReadOnlyDictionary<int, DisFrame> frames)
     {
         EntryFrame = entryFrame;
         ExitCode = exitCode;
         InstructionsExecuted = instructions;
+        ModuleData = moduleData;
         Frames = frames;
     }
 
     public DisFrame EntryFrame { get; }
     public int ExitCode { get; }
     public long InstructionsExecuted { get; }
+
+    /// <summary>Final module data (MP) of the initial process.</summary>
+    public byte[] ModuleData { get; }
+
     public IReadOnlyDictionary<int, DisFrame> Frames { get; }
 }

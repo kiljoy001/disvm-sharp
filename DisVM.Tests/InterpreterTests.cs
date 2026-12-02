@@ -90,8 +90,128 @@ public class InterpreterTests
         var result = vm.Run(module);
 
         Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, outOff));
+        Assert.Equal(42, vm.Layout.ReadWord(result.ModuleData, 0));
         Assert.Equal(2, result.Frames.Count); // entry + callee frames are retained for inspection
         Assert.Contains(result.Frames.Values, f => f.Type.Id == funcFrame);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Function_arguments_and_return_value(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        int data = b.AddWordType();
+        int entry = b.AddFrameType(2);
+        int func = b.AddFrameType(2);
+        int slot = b.LocalOffset(0), outOff = b.LocalOffset(1);
+        int arg = b.LocalOffset(0), tmp = b.LocalOffset(1);
+
+        b.Frame(func, slot);                    // 0
+        b.MovwImmToFrameIndirect(21, slot, arg); // 1: callee arg = 21
+        b.Call(slot, 5);                         // 2
+        b.MovwMpToFp(0, outOff);                 // 3: result from MP
+        b.Ret();                                 // 4
+        b.MulwImm(arg, 2, tmp);                  // 5: double the argument
+        b.MovwFpToMp(tmp, 0);                    // 6
+        b.Ret();                                 // 7
+
+        var module = DisModule.Load(b.Build(0, entry, dataSize: b.Word), wordSize);
+        var vm = new DisVm(wordSize);
+        var result = vm.Run(module);
+
+        Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, outOff));
+        Assert.Equal(42, vm.Layout.ReadWord(result.ModuleData, 0));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Array_indexing_uses_indw_address_tokens(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        int data = b.AddWordType();       // id 0: MP
+        int elem = b.AddWordType();       // id 1: array element
+        int frame = b.AddFrameType(4);
+        int arr = b.LocalOffset(0), idx = b.LocalOffset(1), addr = b.LocalOffset(2), got = b.LocalOffset(3);
+
+        b.Newa(elem, 3, arr);                 // 0
+        b.MovwImm(1, idx);                    // 1
+        b.Indw(addr, arr, idx);               // 2: address of arr[1]
+        b.MovwImmToIndirect(99, addr, 0);     // 3: arr[1] = 99
+        b.Indw(addr, arr, idx);               // 4: address again
+        b.MovwIndirectToFp(addr, 0, got);     // 5: got = arr[1]
+        b.Ret();                              // 6
+
+        var module = DisModule.Load(b.Build(0, frame, dataSize: b.Word), wordSize);
+        var vm = new DisVm(wordSize);
+        var result = vm.Run(module);
+
+        Assert.Equal(99, vm.Layout.ReadWord(result.EntryFrame.Data, got));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Heap_list_is_built_with_consp_and_walked_with_tail(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        int data = b.AddWordType();
+        int node = b.AddType(b.Word); // id 1: empty ADT used as list head pointer
+        int frame = b.AddFrameType(6, 2); // local 2 is the list pointer
+        int n0 = b.LocalOffset(0), n1 = b.LocalOffset(1), list = b.LocalOffset(2);
+        int count = b.LocalOffset(3), nil = b.LocalOffset(4);
+
+        b.MovwImm(-1, list);      // 0
+        b.New(node, n0);          // 1
+        b.New(node, n1);          // 2
+        b.Consp(n1, list);        // 3: list = n1 :: nil
+        b.Consp(n0, list);        // 4: list = n0 :: list
+        b.MovwImm(0, count);      // 5
+        b.MovwImm(-1, nil);       // 6
+        b.BeqwImm(-1, list, 11);  // 7: while list != nil
+        b.Tail(list, list);       // 8
+        b.AddwImm(count, 1, count); // 9
+        b.Jmp(7);                 // 10
+        b.Ret();                  // 11
+
+        var module = DisModule.Load(b.Build(0, frame, dataSize: b.Word), wordSize);
+        var vm = new DisVm(wordSize);
+        var result = vm.Run(module);
+
+        Assert.Equal(2, vm.Layout.ReadWord(result.EntryFrame.Data, count));
+    }
+
+    [Fact]
+    public void Unimplemented_opcode_names_pc_and_opcode()
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        int data = b.AddWordType();
+        int frame = b.AddFrameType(0);
+        b.Emit((Opcode)250, 0x3b); // no operands, unknown opcode byte
+
+        var module = DisModule.Load(b.Build(0, frame, dataSize: b.Word), WordSize.Bits64);
+        var vm = new DisVm(WordSize.Bits64);
+        var ex = Assert.Throws<DisExecutionException>(() => vm.Run(module));
+
+        Assert.Equal(0, ex.Pc);
+        Assert.Equal(250, ex.Opcode);
+        Assert.Contains("pc 0 opcode 250", ex.Message);
+    }
+
+    [Fact]
+    public void Only_import_free_real_fixture_blocks_instead_of_faking_success()
+    {
+        // pause.dis is the only .dis in purgatorio-64/dis with no imports:
+        // it creates a channel and receives forever. There is no pure-compute
+        // module without Sys in that tree, so the capstone stays in slice (e).
+        var module = DisModule.Load(Path.Combine(AppContext.BaseDirectory, "fixtures", "purgatorio64", "pause.dis"),
+            WordSize.Bits64);
+        Assert.Empty(module.LinkageDescriptors);
+
+        var vm = new DisVm(WordSize.Bits64);
+        var ex = Assert.Throws<DisRuntimeException>(() => vm.Run(module));
+        Assert.Contains("blocked", ex.Message);
     }
 
     [Fact]

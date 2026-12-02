@@ -20,3 +20,26 @@ public sealed class DisFormatException : Exception
     public DisFormatException(string message) : base(message) { }
     public DisFormatException(string message, Exception inner) : base(message, inner) { }
 }
+
+/// <summary>Base class for Dis runtime faults.</summary>
+public class DisRuntimeException : Exception
+{
+    public DisRuntimeException(string message) : base(message) { }
+}
+
+/// <summary>
+/// A fault in the instruction stream. Carries the instruction index and
+/// opcode byte so a host can report exactly where execution stopped.
+/// </summary>
+public sealed class DisExecutionException : DisRuntimeException
+{
+    public DisExecutionException(int pc, int opcode, string message)
+        : base($"pc {pc} opcode {opcode} ({(Opcode)opcode}): {message}")
+    {
+        Pc = pc;
+        Opcode = opcode;
+    }
+
+    public int Pc { get; }
+    public int Opcode { get; }
+}

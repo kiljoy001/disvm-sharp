@@ -101,6 +101,21 @@ public sealed class TestModuleBuilder
     public void MovwMpToFp(int mpOffset, int dstOffset)
         => Emit(Opcode.IMOVW, Add(AXNON, AMP, AFP), mpOffset, dstOffset);
 
+    public void MovwFpToMp(int srcOffset, int mpOffset)
+        => Emit(Opcode.IMOVW, Add(AXNON, AFP, AMP), srcOffset, mpOffset);
+
+    public void New(int typeIndex, int dstOffset)
+        => Emit(Opcode.INEW, Add(AXNON, AIMM, AFP), typeIndex, dstOffset);
+
+    public void Consp(int srcOffset, int listSlotOffset)
+        => Emit(Opcode.ICONSP, Add(AXNON, AFP, AFP), srcOffset, listSlotOffset);
+
+    public void Tail(int srcOffset, int dstOffset)
+        => Emit(Opcode.ITAIL, Add(AXNON, AFP, AFP), srcOffset, dstOffset);
+
+    public void BeqwImm(int mImmediate, int sOffset, int target)
+        => Emit(Opcode.IBEQW, Add(AXIMM, AFP, AIMM), mImmediate, sOffset, target);
+
     public void MovwImmToMp(int value, int mpOffset)
         => Emit(Opcode.IMOVW, Add(AXNON, AIMM, AMP), value, mpOffset);
 
@@ -109,6 +124,9 @@ public sealed class TestModuleBuilder
 
     public void SubwImm(int mOffset, int imm, int dOffset)
         => Emit(Opcode.ISUBW, Add(AXINF, AIMM, AFP), mOffset, imm, dOffset);
+
+    public void AddwImm(int mOffset, int imm, int dOffset)
+        => Emit(Opcode.IADDW, Add(AXINF, AIMM, AFP), mOffset, imm, dOffset);
 
     public void MulwImm(int mOffset, int imm, int dOffset)
         => Emit(Opcode.IMULW, Add(AXINF, AIMM, AFP), mOffset, imm, dOffset);
@@ -147,6 +165,21 @@ public sealed class TestModuleBuilder
     /// <summary>MOVW immediate -> frame[baseSlot]+disp through a frame pointer.</summary>
     public void MovwImmToFrameIndirect(int value, int baseSlotOffset, int dstOffset)
         => Emit(Opcode.IMOVW, Add(AXNON, AIMM, 5 /*AIND|AFP*/), value, baseSlotOffset, dstOffset);
+
+    /// <summary>MOVW immediate -> the address held in frame[baseSlot]+disp.</summary>
+    public void MovwImmToIndirect(int value, int baseSlotOffset, int disp)
+        => Emit(Opcode.IMOVW, Add(AXNON, AIMM, 5 /*AIND|AFP*/), value, baseSlotOffset, disp);
+
+    /// <summary>MOVW from the address held in frame[baseSlot]+disp.</summary>
+    public void MovwIndirectToFp(int baseSlotOffset, int disp, int dstOffset)
+        => Emit(Opcode.IMOVW, Add(AXNON, 5 /*AIND|AFP*/, AFP), baseSlotOffset, disp, dstOffset);
+
+    public void Newa(int typeIndex, int length, int dstOffset)
+        => Emit(Opcode.INEWA, Add(AXIMM, AIMM, AFP), typeIndex, length, dstOffset);
+
+    /// <summary>INDW array[index] -> address token written to outOffset.</summary>
+    public void Indw(int outOffset, int arrayOffset, int indexOffset)
+        => Emit(Opcode.IINDW, Add(AXINF, AFP, AFP), outOffset, arrayOffset, indexOffset);
 
     public void Ret() => Emit(Opcode.IRET, 0x3b); // AXXX|AXXX: no operands
 

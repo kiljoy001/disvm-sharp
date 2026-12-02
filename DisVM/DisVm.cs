@@ -131,7 +131,7 @@ public sealed class DisVm
             if (_ready.Count == 0)
             {
                 if (!AdvanceClock())
-                    break; // no runnable and no sleeper: all processes blocked/done
+                    throw new DisRuntimeException("all processes are blocked (deadlock); no runnable process or sleeper");
                 continue;
             }
 
@@ -163,7 +163,8 @@ public sealed class DisVm
         }
 
         var resultFrame = _mainProcess.Frame;
-        return new DisExecutionResult(resultFrame, _exitCode, _executed, new Dictionary<int, DisFrame>(_frames));
+        return new DisExecutionResult(resultFrame, _exitCode, _executed,
+            _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
     }
 
     private void LoadProcess(DisProcess p)
@@ -1246,8 +1247,8 @@ public sealed class DisVm
             case Opcode.IEXIT: _halted = true; _exitCode = 0; return;
 
             default:
-                throw new DisRuntimeException(
-                    $"opcode {op} ({(byte)op}) is not implemented in this slice");
+                throw new DisExecutionException(inst.Index, inst.Op,
+                    $"opcode is not implemented in this build");
         }
     }
 

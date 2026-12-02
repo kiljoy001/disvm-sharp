@@ -174,6 +174,39 @@ implementation serves both modes; `-1` is Dis `H` (nil).
 
 ## 7. Interpreter core (slice c)
 
+### Process and frame model (SP-less)
+
+The C interpreter keeps a contiguous stack with `SP`/`TS`/`EX`
+(`interp.h:214-231`). This implementation deliberately simplifies that:
+each activation frame is a separate `byte[]` sized by its type descriptor and
+registered with a frame handle, so `FP` is a frame handle and the call chain is
+`frame.SavedFp`. There is **no SP**; locals are `FP + offset`, frames grow by
+descriptor size at `FRAME`/`MFRAME`, and `RET` restores the caller's PC/FP/MP.
+
+All process state (`PC`, `FP`, `MP`, module, block/sleep state) lives in
+`DisProcess`, not on the .NET call stack, so a Prog is pausable at any
+instruction boundary and spawn is cooperative rather than one .NET thread per
+Prog. Native Sys calls execute synchronously and are not preempted; that is the
+one non-Dis scheduling simplification in v1.
+
+Frame slots: 0-3 are `REGLINK/REGFRAME/REGMOD/REGTYPE`, slot 4 is `REGRET`
+(return-address token), the fixed temps area follows, and native arguments
+start at `8*WORD` (§9).
+
+### Entry order and faults
+
+`Run` first materialises MP from the loader's data records (pointer slots set
+to `H`), then allocates the entry frame from `entryt`, installs the argv
+`DisList`, and starts at `entry`. The entry body is the module's exported
+`init`; there is no separate initialisation pass. Imported module data is
+created at `ILOAD`, but an imported library's init function runs only if Limbo
+calls it.
+
+Runtime faults raise `DisRuntimeException`. An unknown or unimplemented opcode
+raises `DisExecutionException` carrying the instruction index and opcode byte
+(`pc`, `opcode`), never a silent nop. `RAISE` stops the Prog with its string;
+handler tables are parsed but not dispatched until a later slice.
+
 `DisVm` runs the parsed instruction stream. Frames and MP are byte arrays;
 operands are byte offsets. Frame slots 0-4 are `REGLINK`, `REGFRAME`,
 `REGMOD`, `REGTYPE`, `REGRET` (`isa.h:219-224`); locals follow. Direct

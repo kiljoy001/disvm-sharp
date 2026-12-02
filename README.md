@@ -71,7 +71,7 @@ Any other Sys function requested by a module fails at `ILOAD`/link time with a
 | Channels | `SEND`/`RECV` work; bytecode `ALT`/`NBALT` is not implemented (use `DisVm.TrySelectReceive`). |
 | Control flow | `CASE`/`GOTO` tables and exception-range tables are not executed. |
 | Arrays/strings | Slicing and some conversions (`SLICEA/SLICELA/SLICEC`, `CVTLC/CVTCL`, ...) are not implemented. |
-| Opcodes | Unimplemented families throw `DisRuntimeException`; see `FORMAT.md` §10 for the full list. |
+| Opcodes | Unimplemented families throw `DisExecutionException` with the `Pc` and `Opcode`; see `FORMAT.md` §10 for the full list. |
 | Signatures | `SMAGIC` is parsed and flagged, but not verified. |
 
 ## Documentation
