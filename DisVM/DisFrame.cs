@@ -28,7 +28,9 @@ public sealed class DisFrame
 
     internal int SavedPc { get; set; }
     internal int SavedFp { get; set; } = -1;
-    internal int SavedModule { get; set; } = -1;
+    internal byte[]? SavedMp { get; set; }
+    internal DisModule? SavedModule { get; set; }
+    internal ModuleInstance? Instance { get; set; }
 }
 
 public sealed class DisExecutionResult

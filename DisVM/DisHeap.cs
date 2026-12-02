@@ -53,18 +53,27 @@ public sealed class DisHeap
     public DisString NewString(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
-        return Add(new DisString(bytes), bytes.Length);
+        return NewStringBytes(System.Text.Encoding.UTF8.GetBytes(value));
+    }
+
+    public DisString NewStringBytes(byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        return Add(new DisString((byte[])bytes.Clone()), bytes.Length);
     }
 
     public DisList Cons(DisValue head, DisList? tail = null, DisTypeDescriptor? elementType = null)
         => Add(new DisList(head, tail, elementType), Layout.WordBytes * 2);
 
-    public DisModuleRef NewModuleRef(string name)
+    public DisModuleRef NewModuleRef(string name, ModuleInstance? instance = null)
     {
         ArgumentNullException.ThrowIfNull(name);
-        return Add(new DisModuleRef(name), 0);
+        return Add(new DisModuleRef(name, instance), 0);
     }
+
+    public DisFd NewFd(int fd, bool readable, bool writable,
+        Stream? stream = null, TextWriter? writer = null)
+        => Add(new DisFd(fd, readable, writable, stream, writer), 0);
 
     /// <summary>Allocate a typed channel. Capacity is in values, not bytes.</summary>
     public DisChannel NewChannel(DisTypeDescriptor? elementType, int capacity)

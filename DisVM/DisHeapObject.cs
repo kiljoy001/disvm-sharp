@@ -72,6 +72,32 @@ public sealed class DisAdt : DisHeapObject
 /// <summary>A module reference (Dis Modlink) bound to a loaded module.</summary>
 public sealed class DisModuleRef : DisHeapObject
 {
-    internal DisModuleRef(string name) => Name = name;
+    internal DisModuleRef(string name, ModuleInstance? instance = null)
+    {
+        Name = name;
+        Instance = instance;
+    }
+
     public string Name { get; }
+    public ModuleInstance? Instance { get; }
+}
+
+/// <summary>A host file descriptor exposed to Limbo as ref Sys->FD.</summary>
+public sealed class DisFd : DisHeapObject
+{
+    internal DisFd(int fd, bool readable, bool writable,
+        Stream? stream = null, TextWriter? writer = null)
+    {
+        Fd = fd;
+        Readable = readable;
+        Writable = writable;
+        Stream = stream;
+        Writer = writer;
+    }
+
+    public int Fd { get; }
+    public bool Readable { get; }
+    public bool Writable { get; }
+    public Stream? Stream { get; }
+    public TextWriter? Writer { get; }
 }

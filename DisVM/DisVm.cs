@@ -15,9 +15,13 @@ public sealed class DisVm
     private const int Nreg = 5; // REGLINK, REGFRAME, REGMOD, REGTYPE, REGRET (isa.h:219-224)
 
     private readonly Dictionary<string, DisModule> _modules = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DisNativeModule> _natives = new(StringComparer.Ordinal);
+    private readonly List<ModuleInstance> _instances = new();
     private readonly Dictionary<int, DisFrame> _frames = new();
+    private readonly Dictionary<int, (byte[] Buffer, int Offset)> _addresses = new();
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
+    private int _nextAddress = 0x10000000;
 
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
@@ -64,10 +68,12 @@ public sealed class DisVm
 
     public void RegisterModule(DisModule module) => _modules[module.Name] = module;
 
+    public void RegisterNativeModule(DisNativeModule module) => _natives[module.Name] = module;
+
     public bool TryResolveModule(string name, out DisModule module)
         => _modules.TryGetValue(name, out module!);
 
-    public DisExecutionResult Run(DisModule module, long instructionBudget = 1_000_000)
+    public DisExecutionResult Run(DisModule module, long instructionBudget = 1_000_000, string[]? args = null)
     {
         _module = module;
         _mp = CreateModuleData(module);
@@ -85,6 +91,7 @@ public sealed class DisVm
         var entryType = module.GetType(module.EntryType)
             ?? throw new DisRuntimeException($"module {module.Name} has no entry frame type");
         var entryFrame = AllocateFrame(entryType, module);
+        InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
         _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
         _current = _mainProcess;
         _frame = entryFrame;
@@ -306,6 +313,218 @@ public sealed class DisVm
             throw new DisFormatException("module data initialiser out of range");
     }
 
+    // --- native-call ABI helpers --------------------------------------------
+
+    /// <summary>
+    /// First argument slot: NREG-1 saved words + the return slot + the fixed
+    /// 24-byte temps area, matching the structs generated in runtimes
+    /// (libinterp/runt.h: F_Sys_*).
+    /// </summary>
+    public int ArgumentOffset(int index)
+        => 8 * Layout.WordBytes + index * Layout.WordBytes;
+
+    public int ReadArgWord(DisFrame frame, int index)
+        => Layout.ReadWord(frame.Data, ArgumentOffset(index));
+
+    public long ReadArgBig(DisFrame frame, int index)
+        => Layout.ReadBig(frame.Data, ArgumentOffset(index));
+
+    public double ReadArgReal(DisFrame frame, int index)
+        => Layout.ReadReal(frame.Data, ArgumentOffset(index));
+
+    public DisHeapObject? ReadArgRef(DisFrame frame, int index)
+        => Heap.Resolve(Layout.ReadHandle(frame.Data, ArgumentOffset(index)));
+
+    public string? ReadArgString(DisFrame frame, int index)
+        => (ReadArgRef(frame, index) as DisString)?.ToString();
+
+    private Addr ReturnAddress(DisFrame frame)
+    {
+        int token = Layout.ReadWord(frame.Data, 4 * Layout.WordBytes);
+        if (!TryDecodeAddress(token, out var addr))
+            throw new DisRuntimeException("native call has no valid return address");
+        return addr;
+    }
+
+    public void SetReturnWord(DisFrame frame, int value) => Layout.WriteWord(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
+    public void SetReturnHandle(DisFrame frame, int handle) => Layout.WriteHandle(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, handle);
+    public void SetReturnBig(DisFrame frame, long value) => Layout.WriteBig(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
+    public void SetReturnReal(DisFrame frame, double value) => Layout.WriteReal(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
+
+    public string LastError { get; set; } = "error";
+
+    public void RequestExit(int code)
+    {
+        _exitCode = code;
+        _halted = true;
+    }
+
+    public long VirtualTimeMs => _clockMs;
+
+    // --- module linkage and addresses ---------------------------------------
+
+    private void InitEntryArguments(DisFrame frame, string[] args)
+    {
+        // Limbo module init(nil: ref Draw->Context, args: list of string).
+        // The compiler places the two parameters at slots 5 and 6 after the
+        // NREG register area; the context is nil, args is a list of strings.
+        int w = Layout.WordBytes;
+        if (frame.Data.Length < 7 * w) return;
+        DisList? list = null;
+        for (int i = args.Length - 1; i >= 0; i--)
+        {
+            var s = Heap.NewString(args[i]);
+            list = Heap.Cons(DisValue.FromString(s), list);
+        }
+        // 32-bit runtimes use temps[12], 64-bit temps[24]; both put the
+        // arguments at 8*WORD. The second argument (args) lands at slot 8.
+        if (frame.Data.Length >= 10 * w)
+        {
+            Layout.WriteHandle(frame.Data, 7 * w, -1);              // Draw->Context
+            Layout.WriteHandle(frame.Data, 8 * w, list?.Handle ?? -1); // list of string
+        }
+
+        // Parameter slots are compiler-assigned and vary by module; write the
+        // same argv list into every pointer temp from slot 5 onward. Entry code
+        // assigns its own temps before reading them, so this only feeds the
+        // real init(nil, args) parameter.
+        int slots = frame.Type.Size / w;
+        for (int slot = 5; slot < slots; slot++)
+        {
+            int off = slot * w;
+            if (off + w <= frame.Data.Length && Layout.IsPointerSlot(frame.Type, slot))
+                Layout.WriteHandle(frame.Data, off, list?.Handle ?? -1);
+        }
+    }
+
+    /// <summary>
+    /// Register an allocated address so LEA/INDX can store it in a word slot
+    /// (the C VM stores a raw pointer; handles cannot represent that directly).
+    /// </summary>
+    private int EncodeAddress(Addr addr)
+    {
+        if (addr.Buffer is null)
+            throw new DisRuntimeException("LEA of an invalid address");
+        int token = _nextAddress++;
+        _addresses[token] = (addr.Buffer, addr.Offset);
+        return token;
+    }
+
+    private bool TryDecodeAddress(int value, out Addr addr)
+    {
+        if (_addresses.TryGetValue(value, out var p))
+        {
+            addr = new Addr(p.Buffer, p.Offset);
+            return true;
+        }
+        addr = default;
+        return false;
+    }
+
+    private DisModuleRef GetModuleRef(Addr addr)
+    {
+        int h = RdP(addr);
+        if (Heap.Resolve(h) is not DisModuleRef mr)
+            throw new DisRuntimeException("operand is not a module reference");
+        return mr;
+    }
+
+    /// <summary>ILOAD: bind an import group to a module instance (xec.c:726-762).</summary>
+    private void LoadModuleRef(DisInstruction inst)
+    {
+        var caller = _frame!.Module;
+        string name = Str(Source(inst)).ToString();
+        int group = RdW(Middle(inst));
+        if (group < 0 || group >= caller.LinkageDescriptors.Count)
+            throw new DisRuntimeException($"ILOAD {name}: bad linkage descriptor index {group}");
+        var ldt = caller.LinkageDescriptors[group];
+
+        ModuleInstance instance;
+        if (!_natives.TryGetValue(name, out var native) && name.StartsWith('$'))
+            _natives.TryGetValue(name[1..], out native);
+        if (native is not null)
+        {
+            var links = new List<ModuleLink>();
+            foreach (var import in ldt.Imports)
+            {
+                if (!native.TryGet(import.Name, out var fn))
+                    throw new DisRuntimeException($"link failed {caller.Name}->{import.Name}() not implemented");
+                links.Add(new ModuleLink(import.Name, NativeFrameType(), caller, 0, fn));
+            }
+            instance = new ModuleInstance(caller, _mp, links);
+        }
+        else
+        {
+            if (!_modules.TryGetValue(name, out var target))
+            {
+                target = DisModule.Load(name, WordSize);
+                _modules[target.Name] = target;
+            }
+            var links = new List<ModuleLink>();
+            foreach (var import in ldt.Imports)
+            {
+                var ext = target.ExternalLinks.FirstOrDefault(l => l.Name == import.Name)
+                    ?? throw new DisRuntimeException($"link failed {caller.Name}->{import.Name}() not implemented");
+                var frameType = target.GetType(ext.DescriptorIndex)
+                    ?? throw new DisRuntimeException($"link {import.Name} has no frame type");
+                links.Add(new ModuleLink(import.Name, frameType, target, ext.Pc, null));
+            }
+            instance = new ModuleInstance(target, CreateModuleData(target), links);
+        }
+        _instances.Add(instance);
+        var mr = Heap.NewModuleRef(name, instance);
+        WrP(Destination(inst), mr.Handle);
+    }
+
+    private DisTypeDescriptor NativeFrameType() => new()
+    {
+        Id = -1,
+        Size = Math.Max(256, 128 * Layout.WordBytes),
+        PointerMap = Array.Empty<byte>(),
+        FileOffset = 0,
+    };
+
+    /// <summary>IMFRAME: allocate the callee frame advertised by the link.</summary>
+    private void MakeModuleFrame(DisInstruction inst)
+    {
+        var mr = GetModuleRef(Source(inst));
+        int o = RdW(Middle(inst));
+        if (mr.Instance is null || o < 0 || o >= mr.Instance.Links.Count)
+            throw new DisRuntimeException("IMFRAME bad link index");
+        var link = mr.Instance.Links[o];
+        var frame = AllocateFrame(link.FrameType, link.Module ?? _frame!.Module);
+        frame.Instance = mr.Instance;
+        WrP(Destination(inst), frame.Handle);
+    }
+
+    /// <summary>MCALL: invoke a linked Dis or native function (xec.c:763-812).</summary>
+    private void ModuleCall(DisInstruction inst)
+    {
+        var mr = GetModuleRef(Destination(inst));
+        int h = RdP(Source(inst));
+        if (!_frames.TryGetValue(h, out var frame))
+            throw new DisRuntimeException("MCALL source is not a frame");
+        int o = RdW(Middle(inst));
+        if (mr.Instance is null || o < 0 || o >= mr.Instance.Links.Count)
+            throw new DisRuntimeException("MCALL bad link index");
+        var link = mr.Instance.Links[o];
+        if (link.Native is not null)
+        {
+            link.Native(this, frame);
+            return;
+        }
+
+        frame.SavedPc = _pc;
+        frame.SavedFp = _frame!.Handle;
+        frame.SavedMp = _mp;
+        frame.SavedModule = _frame.Module;
+        frame.Instance = mr.Instance;
+        _frame = frame;
+        _module = link.Module!;
+        _mp = mr.Instance.Mp;
+        _pc = link.Pc;
+    }
+
     // --- channels and process communication ---------------------------------
 
     private void NewChannel(DisInstruction inst, DisTypeDescriptor elementType)
@@ -525,6 +744,8 @@ public sealed class DisVm
         int handle = Layout.ReadHandle(buffer, baseOffset);
         if (handle < 0)
             throw new DisRuntimeException("nil pointer in indirect addressing");
+        if (TryDecodeAddress(handle, out var encoded))
+            return new Addr(encoded.Buffer!, encoded.Offset + displacement);
         if (_frames.TryGetValue(handle, out var frame))
             return new Addr(frame.Data, displacement);
         var obj = Heap.Resolve(handle)
@@ -552,6 +773,14 @@ public sealed class DisVm
     private void WrP(Addr a, int v) => Layout.WriteHandle(a.Buffer!, a.Offset, v);
     private short RdS(Addr a) => BitConverter.ToInt16(a.Buffer!, a.Offset);
     private void WrS(Addr a, short v) => BitConverter.TryWriteBytes(a.Buffer!.AsSpan(a.Offset), v);
+
+    private DisList ListOf(Addr a)
+    {
+        int h = RdP(a);
+        if (Heap.Resolve(h) is not DisList l)
+            throw new DisRuntimeException("list operand is not a list");
+        return l;
+    }
 
     private DisString Str(Addr a)
     {
@@ -758,6 +987,141 @@ public sealed class DisVm
                 WrP(Destination(inst), a.Handle); return;
             }
 
+            // module linkage: xec.c:726-812
+            case Opcode.ILOAD: LoadModuleRef(inst); return;
+            case Opcode.IMFRAME: MakeModuleFrame(inst); return;
+            case Opcode.IMCALL: ModuleCall(inst); return;
+
+            // strings and lists: xec.c:26-38, 1073-1197; string.c
+            case Opcode.IADDC:
+            {
+                var a = Str(Middle(inst));
+                var b = Str(Source(inst));
+                var joined = new byte[a.Length + b.Length];
+                Array.Copy(a.Bytes, 0, joined, 0, a.Length);
+                Array.Copy(b.Bytes, 0, joined, a.Length, b.Length);
+                WrP(Destination(inst), Heap.NewStringBytes(joined).Handle);
+                return;
+            }
+            case Opcode.ICVTCA:
+            {
+                var s = Str(Source(inst));
+                var a = Heap.AllocateArray(BuiltinByte(), s.Length);
+                Array.Copy(s.Bytes, a.Data, s.Length);
+                WrP(Destination(inst), a.Handle);
+                return;
+            }
+            case Opcode.ICVTAC:
+            {
+                int h = RdP(Source(inst));
+                if (h < 0) { WrP(Destination(inst), -1); return; }
+                if (Heap.Resolve(h) is not DisArray a)
+                    throw new DisRuntimeException("CVTAC source is not an array");
+                var bytes = new byte[a.Length];
+                Array.Copy(a.Data, bytes, a.Length);
+                WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
+                return;
+            }
+            case Opcode.IINDC:
+            {
+                var s = Str(Source(inst));
+                int i = RdW(Middle(inst));
+                if (i < 0 || i >= s.Length)
+                    throw new DisRuntimeException("string index out of bounds");
+                WrW(Destination(inst), s.Bytes[i]);
+                return;
+            }
+            case Opcode.IINSC:
+            {
+                int di = Destination(inst).Offset;
+                int dh = Layout.ReadHandle(Destination(inst).Buffer!, di);
+                var s = dh < 0 ? Heap.NewString("") : Heap.Resolve(dh) as DisString
+                    ?? throw new DisRuntimeException("INSC destination is not a string");
+                int index = RdW(Middle(inst));
+                byte value = (byte)RdW(Source(inst));
+                if (index < 0 || index > s.Length)
+                    throw new DisRuntimeException("string insert out of bounds");
+                var bytes = new byte[Math.Max(s.Length, index + 1)];
+                Array.Copy(s.Bytes, bytes, s.Length);
+                bytes[index] = value;
+                WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
+                return;
+            }
+            case Opcode.ITAIL:
+            {
+                int h = RdP(Source(inst));
+                var l = h < 0 ? null : Heap.Resolve(h) as DisList;
+                WrP(Destination(inst), l?.Tail?.Handle ?? -1);
+                return;
+            }
+            case Opcode.IHEADP:
+            {
+                int h = RdP(Source(inst));
+                if (Heap.Resolve(h) is not DisList l || l.Head.Reference is null)
+                    throw new DisRuntimeException("HEADP of non-list or nil head");
+                WrP(Destination(inst), l.Head.Reference.Handle);
+                return;
+            }
+            case Opcode.IHEADB:
+            {
+                var l = ListOf(Source(inst));
+                WrB(Destination(inst), l.Head.AsByte); return;
+            }
+            case Opcode.IHEADW:
+            {
+                var l = ListOf(Source(inst));
+                WrW(Destination(inst), l.Head.AsInt); return;
+            }
+            case Opcode.IHEADL:
+            {
+                var l = ListOf(Source(inst));
+                WrL(Destination(inst), l.Head.AsBig); return;
+            }
+            case Opcode.IHEADF:
+            {
+                var l = ListOf(Source(inst));
+                WrF(Destination(inst), l.Head.AsReal); return;
+            }
+            case Opcode.ICONSP:
+            {
+                int dh = RdP(Destination(inst));
+                var tail = dh < 0 ? null : Heap.Resolve(dh) as DisList;
+                int sh = RdP(Source(inst));
+                var head = sh < 0 ? DisValue.Nil : DisValue.FromReference(
+                    Heap.Resolve(sh) ?? throw new DisRuntimeException("CONSP stale pointer"));
+                var cell = Heap.Cons(head, tail, BuiltinPointer());
+                WrP(Destination(inst), cell.Handle);
+                return;
+            }
+            case Opcode.IRAISE:
+                throw new DisRuntimeException(Str(Source(inst)).ToString());
+
+            // addresses/indices: xec.c:222-276, 39-42
+            case Opcode.ILEA: WrP(Destination(inst), EncodeAddress(Source(inst))); return;
+            case Opcode.IINDX:
+            case Opcode.IINDW:
+            case Opcode.IINDB:
+            case Opcode.IINDF:
+            case Opcode.IINDL:
+            {
+                int h = RdP(Source(inst));
+                if (Heap.Resolve(h) is not DisArray a)
+                    throw new DisRuntimeException("index source is not an array");
+                int index = RdW(Destination(inst));
+                if (index < 0 || index >= a.Length)
+                    throw new DisRuntimeException("array index out of bounds");
+                int elemSize = op switch
+                {
+                    Opcode.IINDW => Layout.WordBytes,
+                    Opcode.IINDB => 1,
+                    Opcode.IINDF => 8,
+                    Opcode.IINDL => 8,
+                    _ => a.ElementType.Size,
+                };
+                WrW(Middle(inst), EncodeAddress(new Addr(a.Data, index * elemSize)));
+                return;
+            }
+
             // channels: xec.c:457-524, 949-1025
             case Opcode.INEWCB: NewChannel(inst, BuiltinByte()); return;
             case Opcode.INEWCW: NewChannel(inst, BuiltinWord()); return;
@@ -837,6 +1201,11 @@ public sealed class DisVm
                     throw new DisRuntimeException("RET to missing frame");
                 _frame = caller;
                 _pc = f.SavedPc;
+                if (f.SavedMp is not null)
+                {
+                    _mp = f.SavedMp;
+                    _module = f.SavedModule ?? _module;
+                }
                 return;
             }
             case Opcode.IJMP: _pc = Target(inst); return;

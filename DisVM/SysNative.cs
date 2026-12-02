@@ -1,0 +1,298 @@
+using System.Text;
+
+namespace DisVM;
+
+/// <summary>
+/// Minimal Sys module for v1: print/fprint, sleep, fildes and file
+/// open/read/write/create/seek against a sandboxed host directory, plus
+/// exit. Function names/signatures match the Sys entries in
+/// libinterp/sysmod.h; frame argument offsets follow libinterp/runt.h.
+/// </summary>
+public static class SysNative
+{
+    public const int OREAD = 0;
+    public const int OWRITE = 1;
+    public const int ORDWR = 2;
+    public const int OTRUNC = 16;
+
+    public static DisNativeModule Create(TextWriter output, string? sandboxRoot = null)
+    {
+        var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory());
+        return new DisNativeModule("Sys")
+            .Export("fildes", sys.Fildes)
+            .Export("print", sys.Print)
+            .Export("fprint", sys.Fprint)
+            .Export("sprint", sys.Sprint)
+            .Export("sleep", sys.Sleep)
+            .Export("millisec", sys.Millisec)
+            .Export("open", sys.Open)
+            .Export("create", sys.Create)
+            .Export("read", sys.Read)
+            .Export("readn", sys.Read)
+            .Export("write", sys.Write)
+            .Export("seek", sys.Seek)
+            .Export("exit", sys.Exit)
+            .Export("werrstr", sys.Werrstr)
+            .Export("byte2char", sys.Byte2Char)
+            .Export("char2byte", sys.Char2Byte);
+    }
+
+    private sealed class SysState
+    {
+        private readonly TextWriter _out;
+        private readonly string _root;
+        private readonly Dictionary<int, DisFd> _fds = new();
+        private int _nextFd = 3;
+
+        public SysState(TextWriter output, string root)
+        {
+            _out = output;
+            _root = Path.GetFullPath(root);
+        }
+
+        private string HostPath(string sandboxPath)
+        {
+            string p = sandboxPath.Replace('\\', '/');
+            while (p.StartsWith('/')) p = p[1..];
+            var full = Path.GetFullPath(Path.Combine(_root, p));
+            if (!full.StartsWith(_root, StringComparison.Ordinal))
+                throw new DisRuntimeException($"path escapes sandbox: {sandboxPath}");
+            return full;
+        }
+
+        public void Fildes(DisVm vm, DisFrame frame)
+        {
+            int n = vm.ReadArgWord(frame, 0);
+            DisFd fd = n switch
+            {
+                0 => vm.Heap.NewFd(0, true, false, stream: Console.OpenStandardInput()),
+                1 => vm.Heap.NewFd(1, false, true, writer: _out),
+                2 => vm.Heap.NewFd(2, false, true, writer: _out),
+                _ => vm.Heap.NewFd(n, true, true),
+            };
+            _fds[n] = fd;
+            vm.SetReturnHandle(frame, fd.Handle);
+        }
+
+        public void Print(DisVm vm, DisFrame frame)
+        {
+            string s = Format(vm, frame, vm.ReadArgString(frame, 0) ?? "", 1);
+            _out.Write(s);
+        }
+
+        public void Fprint(DisVm vm, DisFrame frame)
+        {
+            var fd = vm.ReadArgRef(frame, 0) as DisFd
+                ?? throw new DisRuntimeException("Sys->fprint: bad fd");
+            string s = Format(vm, frame, vm.ReadArgString(frame, 1) ?? "", 2);
+            if (fd.Writer is not null)
+                fd.Writer.Write(s);
+            else if (fd.Stream is not null)
+            {
+                var b = Encoding.UTF8.GetBytes(s);
+                fd.Stream.Write(b, 0, b.Length);
+            }
+            vm.SetReturnWord(frame, s.Length);
+        }
+
+        public void Sprint(DisVm vm, DisFrame frame)
+        {
+            string s = Format(vm, frame, vm.ReadArgString(frame, 0) ?? "", 1);
+            vm.SetReturnHandle(frame, vm.Heap.NewString(s).Handle);
+        }
+
+        public void Sleep(DisVm vm, DisFrame frame)
+        {
+            vm.SleepCurrent(vm.ReadArgWord(frame, 0));
+            vm.SetReturnWord(frame, 0);
+        }
+
+        public void Millisec(DisVm vm, DisFrame frame)
+            => vm.SetReturnWord(frame, (int)vm.VirtualTimeMs);
+
+        public void Open(DisVm vm, DisFrame frame)
+        {
+            string path = vm.ReadArgString(frame, 0) ?? throw new DisRuntimeException("Sys->open: nil path");
+            int mode = vm.ReadArgWord(frame, 1);
+            try
+            {
+                var host = HostPath(path);
+                var access = (mode & 3) switch
+                {
+                    OWRITE => FileAccess.Write,
+                    ORDWR => FileAccess.ReadWrite,
+                    _ => FileAccess.Read,
+                };
+                var fs = new FileStream(host, FileMode.Open, access, FileShare.ReadWrite);
+                if ((mode & OTRUNC) != 0 && fs.CanWrite) fs.SetLength(0);
+                var fd = vm.Heap.NewFd(_nextFd++, fs.CanRead, fs.CanWrite, stream: fs);
+                _fds[fd.Fd] = fd;
+                vm.SetReturnHandle(frame, fd.Handle);
+                vm.LastError = "";
+            }
+            catch (Exception e)
+            {
+                vm.LastError = e.Message;
+                vm.SetReturnHandle(frame, -1);
+            }
+        }
+
+        public void Create(DisVm vm, DisFrame frame)
+        {
+            string path = vm.ReadArgString(frame, 0) ?? throw new DisRuntimeException("Sys->create: nil path");
+            try
+            {
+                var host = HostPath(path);
+                var fs = new FileStream(host, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite);
+                var fd = vm.Heap.NewFd(_nextFd++, true, true, stream: fs);
+                _fds[fd.Fd] = fd;
+                vm.SetReturnHandle(frame, fd.Handle);
+                vm.LastError = "";
+            }
+            catch (Exception e)
+            {
+                vm.LastError = e.Message;
+                vm.SetReturnHandle(frame, -1);
+            }
+        }
+
+        public void Read(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Stream is null)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+            if (vm.ReadArgRef(frame, 1) is not DisArray a)
+                throw new DisRuntimeException("Sys->read: bad buffer");
+            int n = vm.ReadArgWord(frame, 2);
+            if (n < 0 || n > a.Length) n = a.Length;
+            int got = fd.Stream.Read(a.Data, 0, n);
+            vm.SetReturnWord(frame, got);
+        }
+
+        public void Write(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd)
+                throw new DisRuntimeException("Sys->write: bad fd");
+            if (vm.ReadArgRef(frame, 1) is not DisArray a)
+                throw new DisRuntimeException("Sys->write: bad buffer");
+            int n = vm.ReadArgWord(frame, 2);
+            if (n < 0 || n > a.Length) n = a.Length;
+            if (fd.Writer is not null)
+            {
+                fd.Writer.Write(Encoding.UTF8.GetString(a.Data, 0, n));
+            }
+            else if (fd.Stream is not null)
+            {
+                fd.Stream.Write(a.Data, 0, n);
+                fd.Stream.Flush();
+            }
+            vm.SetReturnWord(frame, n);
+        }
+
+        public void Seek(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Stream is null)
+            {
+                vm.SetReturnBig(frame, -1);
+                return;
+            }
+            long offset = vm.ReadArgBig(frame, 1);
+            int whence = vm.ReadArgWord(frame, 2);
+            if (fd.Stream.CanSeek)
+                fd.Stream.Seek(offset, (SeekOrigin)whence);
+            vm.SetReturnBig(frame, fd.Stream.CanSeek ? fd.Stream.Position : -1);
+        }
+
+        public void Exit(DisVm vm, DisFrame frame)
+        {
+            string? why = vm.ReadArgString(frame, 0);
+            if (!string.IsNullOrEmpty(why)) vm.LastError = why;
+            vm.RequestExit(0);
+        }
+
+        public void Werrstr(DisVm vm, DisFrame frame)
+        {
+            vm.LastError = vm.ReadArgString(frame, 0) ?? "";
+            vm.SetReturnWord(frame, 0);
+        }
+
+        public void Byte2Char(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisArray a || vm.ReadArgWord(frame, 1) < 0)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+            int i = vm.ReadArgWord(frame, 1);
+            vm.SetReturnWord(frame, i < a.Length ? a.Data[i] : -1);
+        }
+
+        public void Char2Byte(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisArray a)
+                throw new DisRuntimeException("Sys->char2byte: bad array");
+            int i = vm.ReadArgWord(frame, 1);
+            int ch = vm.ReadArgWord(frame, 2);
+            if (i < 0 || i >= a.Length) { vm.SetReturnWord(frame, -1); return; }
+            a.Data[i] = (byte)ch;
+            vm.SetReturnWord(frame, 0);
+        }
+
+        private string Format(DisVm vm, DisFrame frame, string fmt, int firstArg)
+        {
+            var sb = new StringBuilder();
+            int arg = firstArg;
+            for (int i = 0; i < fmt.Length; i++)
+            {
+                char c = fmt[i];
+                if (c != '%') { sb.Append(c); continue; }
+                if (++i >= fmt.Length) break;
+                bool big = false, unsigned = false;
+                while (i < fmt.Length && (fmt[i] == '-' || fmt[i] == 'u' || fmt[i] == 'b' || char.IsDigit(fmt[i])))
+                {
+                    if (fmt[i] == 'u') unsigned = true;
+                    if (fmt[i] == 'b') big = true;
+                    i++;
+                }
+                if (i >= fmt.Length) break;
+                char spec = fmt[i];
+                switch (spec)
+                {
+                    case '%': sb.Append('%'); break;
+                    case 's':
+                    {
+                        var s = vm.ReadArgString(frame, arg++);
+                        sb.Append(s ?? "(nil)");
+                        break;
+                    }
+                    case 'd':
+                    {
+                        if (big)
+                        {
+                            long v = vm.ReadArgBig(frame, arg++);
+                            sb.Append(unsigned ? ((ulong)v).ToString() : v.ToString());
+                        }
+                        else
+                        {
+                            int v = vm.ReadArgWord(frame, arg++);
+                            sb.Append(unsigned ? ((uint)v).ToString() : v.ToString());
+                        }
+                        break;
+                    }
+                    case 'c':
+                        sb.Append((char)vm.ReadArgWord(frame, arg++));
+                        break;
+                    case 'r':
+                        sb.Append(string.IsNullOrEmpty(vm.LastError) ? "error" : vm.LastError);
+                        break;
+                    default:
+                        sb.Append('%').Append(spec);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+    }
+}

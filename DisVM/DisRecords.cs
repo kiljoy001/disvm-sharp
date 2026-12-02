@@ -37,6 +37,22 @@ public sealed class DisDataRecord
 /// One external-link table entry as read by load.c parsemod()/mlink().
 /// <c>Sig</c> is the 4-byte Dis word; <c>Name</c> is the imported symbol.
 /// </summary>
+/// <summary>One import in a HASLDT linkage descriptor group.</summary>
+public sealed class DisImport
+{
+    public required int Signature { get; init; }
+    public required string Name { get; init; }
+}
+
+/// <summary>
+/// One HASLDT group: the functions imported from the module named by the
+/// corresponding ILOAD instruction (load.c:410-444, link.c linkmod).
+/// </summary>
+public sealed class DisLinkageDescriptor
+{
+    public required IReadOnlyList<DisImport> Imports { get; init; }
+}
+
 public sealed class DisExternalLink
 {
     public required int Pc { get; init; }

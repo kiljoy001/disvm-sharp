@@ -26,6 +26,7 @@ public sealed class DisModule
     private readonly List<DisTypeDescriptor> _types;
     private readonly List<DisDataRecord> _dataRecords;
     private readonly List<DisExternalLink> _externalLinks;
+    private readonly List<DisLinkageDescriptor> _linkageDescriptors;
 
     private DisModule(
         string source,
@@ -54,6 +55,7 @@ public sealed class DisModule
         List<DisTypeDescriptor> types,
         List<DisDataRecord> dataRecords,
         List<DisExternalLink> externalLinks,
+        List<DisLinkageDescriptor> linkageDescriptors,
         int ldtImportCount,
         int exceptionCount)
     {
@@ -83,6 +85,7 @@ public sealed class DisModule
         _types = types;
         _dataRecords = dataRecords;
         _externalLinks = externalLinks;
+        _linkageDescriptors = linkageDescriptors;
         LdtImportCount = ldtImportCount;
         ExceptionCount = exceptionCount;
     }
@@ -112,6 +115,7 @@ public sealed class DisModule
     public IReadOnlyList<DisTypeDescriptor> Types => _types;
     public IReadOnlyList<DisDataRecord> DataRecords => _dataRecords;
     public IReadOnlyList<DisExternalLink> ExternalLinks => _externalLinks;
+    public IReadOnlyList<DisLinkageDescriptor> LinkageDescriptors => _linkageDescriptors;
 
     // Byte spans of each encoded section, for debugging/das-style tooling.
     public int CodeOffset { get; }
@@ -152,6 +156,7 @@ public sealed class DisModule
         var types = new List<DisTypeDescriptor>();
         var dataRecords = new List<DisDataRecord>();
         var links = new List<DisExternalLink>();
+        var linkageDescriptors = new List<DisLinkageDescriptor>();
 
         // --- header: load.c parsemod() lines 159-196 ---------------------
         int magic = r.ReadOperand();
@@ -359,12 +364,15 @@ public sealed class DisModule
             {
                 int n = r.ReadOperand();
                 if (n < 0) throw r.Error("negative linkage import count");
+                var imports = new List<DisImport>(n);
                 for (int j = 0; j < n; j++)
                 {
-                    r.ReadDisWord();          // signature
-                    r.ReadCString();          // imported name
+                    int sig = r.ReadDisWord();
+                    string importName = r.ReadCString();
+                    imports.Add(new DisImport { Signature = sig, Name = importName });
                     ldtImportCount++;
                 }
+                linkageDescriptors.Add(new DisLinkageDescriptor { Imports = imports });
             }
             r.Skip(1); // load.c istream++ after the table
         }
@@ -427,7 +435,7 @@ public sealed class DisModule
             linkStart, linkLength,
             ldtStart, ldtLength,
             excStart, excLength,
-            name, instructions, types, dataRecords, links,
+            name, instructions, types, dataRecords, links, linkageDescriptors,
             ldtImportCount, exceptionCount);
         module.Image = image;
         return module;

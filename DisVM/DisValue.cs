@@ -49,6 +49,16 @@ public readonly struct DisValue
     public static DisValue FromAdt(DisAdt a) => new(DisValueKind.Adt, 0, 0, a);
     public static DisValue FromModule(DisModuleRef m) => new(DisValueKind.Module, 0, 0, m);
 
+    public static DisValue FromReference(DisHeapObject obj) => obj switch
+    {
+        DisString s => FromString(s),
+        DisArray a => FromArray(a),
+        DisList l => FromList(l),
+        DisAdt a => FromAdt(a),
+        DisModuleRef m => FromModule(m),
+        _ => new(DisValueKind.Adt, 0, 0, obj),
+    };
+
     public byte AsByte => Kind == DisValueKind.Byte
         ? (byte)_bits
         : throw new InvalidOperationException($"value is {Kind}, not byte");

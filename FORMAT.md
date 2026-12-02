@@ -209,7 +209,49 @@ Sleeping is a virtual-time queue (`SleepCurrent` + `AdvanceClock`); it has no
 Dis opcode because Limbo reaches sleep through `Sys->sleep`, which drives it
 from the native Sys module in slice (e).
 
-## 9. Out of scope for v1
+## 9. Native Sys and module linkage (slice e)
+
+`ILOAD`/`IMFRAME`/`MCALL` are implemented against the real loader tables:
+
+* `ILOAD name, group` resolves the name (`$Sys` and `Sys` both work) and binds
+  each `DisImport` in `LinkageDescriptors[group]` to an exported link
+  (load.c:410-444, link.c:63-119). Dis modules bind to their external link pc;
+  native modules bind to a host delegate.
+* `IMFRAME` allocates the frame advertised by the link; `MCALL` either calls a
+  native delegate with the frame or switches PC/MP into the Dis callee, with
+  `RET` restoring the caller's MP/module.
+* `LEA`/`INDX` store addresses in word slots. The C VM stores raw pointers; the
+  managed VM stores tagged address tokens because slots otherwise hold heap
+  handles. `AIND` decodes both handles and address tokens.
+
+The v1 native Sys subset is `DisVM.SysNative`:
+
+| Function | v1 behaviour |
+|----------|--------------|
+| `fildes` | 0/1/2 map to stdin/stdout/stderr; other numbers are placeholders |
+| `print`, `fprint`, `sprint` | `%s %d %ud %bd %c %r %%`, host `TextWriter` |
+| `sleep` | virtual-time sleep queue (`SleepCurrent`) |
+| `millisec` | virtual clock |
+| `open`, `create` | host files under a sandbox root; `..` escapes rejected |
+| `read`, `readn`, `write` | byte arrays (`DisArray`) |
+| `seek`, `exit`, `werrstr`, `byte2char`, `char2byte` | as named |
+
+Native frame ABI (libinterp/runt.h): `NREG-1` saved words, the return-address
+word at `4*WORD`, then the temps area. The purgatorio 32-bit runtime uses
+`temps[12]`, the 64-bit one `temps[24]`, so arguments begin at `8*WORD` in
+both modes. The return-address word is a tagged address token written by
+`LEA`; native functions write their result through it.
+
+Entry arguments: Limbo `init(nil: ref Draw->Context, args: list of string)`
+receives a `DisList` of UTF-8 `DisString`s; the list is installed at the
+compiler's pointer-parameter slots (slot 8 onward). Directories for file I/O
+are virtualized under the sandbox root.
+
+Capstone evidence: real `cat.dis` (32- and 64-bit trees) reads a sandboxed
+file and reproduces it byte-for-byte; real `echo.dis` (both trees) concatenates
+arguments and writes `"hello world\n"`.
+
+## 10. Out of scope for v1
 
 * No JIT: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
   until a compiler exists; this is a documented v1 limitation.
