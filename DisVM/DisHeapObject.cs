@@ -1,0 +1,77 @@
+namespace DisVM;
+
+/// <summary>Base class for all GC-managed Dis heap objects.</summary>
+public abstract class DisHeapObject
+{
+    /// <summary>Heap handle; -1 means the object is not allocated/live.</summary>
+    public int Handle { get; internal set; } = -1;
+}
+
+/// <summary>A Dis string; Limbo string indexing works on UTF-8 bytes.</summary>
+public sealed class DisString : DisHeapObject
+{
+    internal DisString(byte[] bytes) => Bytes = bytes;
+    public byte[] Bytes { get; }
+    public int Length => Bytes.Length;
+    public override string ToString() => System.Text.Encoding.UTF8.GetString(Bytes);
+}
+
+/// <summary>
+/// A Dis array. The real runtime keeps an Array header (len/t/root/data) and
+/// element storage; this object models the element storage plus element type,
+/// which is what the interpreter and GC need.
+/// </summary>
+public sealed class DisArray : DisHeapObject
+{
+    internal DisArray(DisTypeDescriptor elementType, int length, byte[] data)
+    {
+        ElementType = elementType;
+        Length = length;
+        Data = data;
+    }
+
+    public DisTypeDescriptor ElementType { get; }
+    public int Length { get; }
+    public byte[] Data { get; }
+
+    /// <summary>Set when this array is a slice of another array (xec.c slicea).</summary>
+    public DisArray? Root { get; internal set; }
+}
+
+/// <summary>
+/// A Dis list cell: head value plus tail. The element type is tracked when the
+/// cell was created by consm/consmp so the GC can scan pointer elements.
+/// </summary>
+public sealed class DisList : DisHeapObject
+{
+    internal DisList(DisValue head, DisList? tail, DisTypeDescriptor? elementType)
+    {
+        Head = head;
+        Tail = tail;
+        ElementType = elementType;
+    }
+
+    public DisValue Head { get; }
+    public DisList? Tail { get; }
+    public DisTypeDescriptor? ElementType { get; }
+}
+
+/// <summary>An allocated instance of a module heap type (ref adt / module data).</summary>
+public sealed class DisAdt : DisHeapObject
+{
+    internal DisAdt(DisTypeDescriptor type, byte[] data)
+    {
+        Type = type;
+        Data = data;
+    }
+
+    public DisTypeDescriptor Type { get; }
+    public byte[] Data { get; }
+}
+
+/// <summary>A module reference (Dis Modlink) bound to a loaded module.</summary>
+public sealed class DisModuleRef : DisHeapObject
+{
+    internal DisModuleRef(string name) => Name = name;
+    public string Name { get; }
+}

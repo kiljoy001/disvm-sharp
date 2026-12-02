@@ -1,0 +1,218 @@
+namespace DisVM;
+
+/// <summary>
+/// Managed heap with a precise mark/sweep collector. Dis itself uses a
+/// mark-and-sweep collector driven by the type pointer maps (libinterp/gc.c,
+/// heap.c markheap/scanptrs); this model follows the same reachability rule:
+/// only slots marked by a descriptor pointer map keep an object alive.
+///
+/// Collections are explicit (Collect with roots). The interpreter slice will
+/// pass frames, MP and channel queues as roots. Objects are addressed by
+/// pointer-sized handles so the same heap serves both word sizes; -1 is Dis H.
+/// </summary>
+public sealed class DisHeap
+{
+    private readonly List<DisHeapObject?> _slots = new();
+    private readonly Stack<int> _free = new();
+
+    public DisHeap(WordSize wordSize) => Layout = new WordLayout(wordSize);
+
+    public WordLayout Layout { get; }
+    public int LiveCount { get; private set; }
+    public int CollectionCount { get; private set; }
+    public long BytesAllocated { get; private set; }
+
+    public DisHeapObject? Resolve(int handle)
+    {
+        if (handle < 0 || handle >= _slots.Count) return null;
+        return _slots[handle];
+    }
+
+    public bool IsAlive(DisHeapObject obj)
+        => obj.Handle >= 0 && obj.Handle < _slots.Count && ReferenceEquals(_slots[obj.Handle], obj);
+
+    public DisAdt AllocateAdt(DisTypeDescriptor type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        if (type.Size < 0) throw new ArgumentOutOfRangeException(nameof(type), "negative Dis type size");
+        var data = new byte[type.Size];
+        InitPointerSlots(data, type, 0, 1);
+        return Add(new DisAdt(type, data), type.Size);
+    }
+
+    public DisArray AllocateArray(DisTypeDescriptor elementType, int length)
+    {
+        ArgumentNullException.ThrowIfNull(elementType);
+        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
+        int size = checked(elementType.Size * length);
+        var data = new byte[size];
+        InitPointerSlots(data, elementType, 0, length);
+        return Add(new DisArray(elementType, length, data), size);
+    }
+
+    public DisString NewString(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        return Add(new DisString(bytes), bytes.Length);
+    }
+
+    public DisList Cons(DisValue head, DisList? tail = null, DisTypeDescriptor? elementType = null)
+        => Add(new DisList(head, tail, elementType), Layout.WordBytes * 2);
+
+    public DisModuleRef NewModuleRef(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return Add(new DisModuleRef(name), 0);
+    }
+
+    /// <summary>Mark from the given roots and free every unreachable object.</summary>
+    public void Collect(params DisHeapObject?[] roots)
+    {
+        CollectionCount++;
+        var marked = new bool[_slots.Count];
+        var work = new Stack<int>();
+
+        foreach (var root in roots)
+        {
+            if (root is null || root.Handle < 0) continue;
+            if (root.Handle < _slots.Count && !marked[root.Handle])
+            {
+                marked[root.Handle] = true;
+                work.Push(root.Handle);
+            }
+        }
+
+        while (work.Count > 0)
+        {
+            var obj = Resolve(work.Pop());
+            if (obj is null) continue;
+            foreach (int handle in References(obj))
+            {
+                if (handle < 0 || handle >= _slots.Count || marked[handle]) continue;
+                marked[handle] = true;
+                work.Push(handle);
+            }
+        }
+
+        int live = 0;
+        for (int i = 0; i < _slots.Count; i++)
+        {
+            var obj = _slots[i];
+            if (obj is null) continue;
+            if (marked[i])
+            {
+                live++;
+            }
+            else
+            {
+                obj.Handle = -1;
+                _slots[i] = null;
+                _free.Push(i);
+            }
+        }
+        LiveCount = live;
+    }
+
+    /// <summary>All handles reachable from an object, in descriptor order.</summary>
+    public IEnumerable<int> References(DisHeapObject obj)
+    {
+        switch (obj)
+        {
+            case DisAdt a:
+            {
+                int slots = a.Type.Size / Layout.WordBytes;
+                for (int slot = 0; slot < slots; slot++)
+                    if (Layout.IsPointerSlot(a.Type, slot))
+                        yield return Layout.ReadHandle(a.Data, slot * Layout.WordBytes);
+                break;
+            }
+            case DisArray a:
+            {
+                int elemSlots = a.ElementType.Size / Layout.WordBytes;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    int baseOffset = i * a.ElementType.Size;
+                    for (int slot = 0; slot < elemSlots; slot++)
+                        if (Layout.IsPointerSlot(a.ElementType, slot))
+                            yield return Layout.ReadHandle(a.Data, baseOffset + slot * Layout.WordBytes);
+                }
+                break;
+            }
+            case DisList l:
+                if (l.Tail is not null)
+                    yield return l.Tail.Handle;
+                if (l.Head.Reference is not null)
+                    yield return l.Head.Reference.Handle;
+                break;
+        }
+    }
+
+    // --- typed accessors used by tests and the interpreter slice ----------
+
+    public DisHeapObject? GetPointer(DisAdt adt, int byteOffset)
+        => Resolve(Layout.ReadHandle(adt.Data, byteOffset));
+
+    public void SetPointer(DisAdt adt, int byteOffset, DisHeapObject? value)
+        => Layout.WriteHandle(adt.Data, byteOffset, value?.Handle ?? -1);
+
+    public int GetWord(DisAdt adt, int byteOffset) => Layout.ReadWord(adt.Data, byteOffset);
+    public void SetWord(DisAdt adt, int byteOffset, int value) => Layout.WriteWord(adt.Data, byteOffset, value);
+
+    public long GetBig(DisAdt adt, int byteOffset) => Layout.ReadBig(adt.Data, byteOffset);
+    public void SetBig(DisAdt adt, int byteOffset, long value) => Layout.WriteBig(adt.Data, byteOffset, value);
+
+    public double GetReal(DisAdt adt, int byteOffset) => Layout.ReadReal(adt.Data, byteOffset);
+    public void SetReal(DisAdt adt, int byteOffset, double value) => Layout.WriteReal(adt.Data, byteOffset, value);
+
+    public DisHeapObject? GetArrayPointer(DisArray array, int index, int slotOffset)
+        => Resolve(Layout.ReadHandle(array.Data, index * array.ElementType.Size + slotOffset));
+
+    public void SetArrayPointer(DisArray array, int index, int slotOffset, DisHeapObject? value)
+        => Layout.WriteHandle(array.Data, index * array.ElementType.Size + slotOffset, value?.Handle ?? -1);
+
+    public int GetArrayWord(DisArray array, int index, int slotOffset)
+        => Layout.ReadWord(array.Data, index * array.ElementType.Size + slotOffset);
+
+    public void SetArrayWord(DisArray array, int index, int slotOffset, int value)
+        => Layout.WriteWord(array.Data, index * array.ElementType.Size + slotOffset, value);
+
+    public byte GetArrayByte(DisArray array, int index)
+        => Layout.ReadByte(array.Data, index * array.ElementType.Size);
+
+    public void SetArrayByte(DisArray array, int index, byte value)
+        => Layout.WriteByte(array.Data, index * array.ElementType.Size, value);
+
+    private T Add<T>(T obj, int bytes) where T : DisHeapObject
+    {
+        int handle;
+        if (_free.Count > 0)
+        {
+            handle = _free.Pop();
+            _slots[handle] = obj;
+        }
+        else
+        {
+            handle = _slots.Count;
+            _slots.Add(obj);
+        }
+        obj.Handle = handle;
+        LiveCount++;
+        BytesAllocated += bytes;
+        return obj;
+    }
+
+    /// <summary>heapz()/heap(): zero the object, then set pointer slots to H.</summary>
+    private void InitPointerSlots(byte[] data, DisTypeDescriptor type, int baseOffset, int count)
+    {
+        if (type.PointerMap.Length == 0) return;
+        int slots = type.Size / Layout.WordBytes;
+        for (int n = 0; n < count; n++)
+        {
+            int objBase = baseOffset + n * type.Size;
+            for (int slot = 0; slot < slots; slot++)
+                if (Layout.IsPointerSlot(type, slot))
+                    Layout.WriteHandle(data, objBase + slot * Layout.WordBytes, -1);
+        }
+    }
+}

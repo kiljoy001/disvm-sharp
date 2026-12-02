@@ -8,7 +8,7 @@ public class LoaderTests
 
     public static IEnumerable<object[]> DisFiles()
     {
-        foreach (var dir in new[] { "purgatorio64", "inferno32" })
+        foreach (var dir in new[] { "purgatorio32", "purgatorio64", "infernode64" })
         {
             var root = Path.Combine(FixtureRoot, dir);
             if (!Directory.Exists(root)) continue;
@@ -61,6 +61,23 @@ public class LoaderTests
         Assert.Equal(1280, m.StackSize);
         Assert.Equal("Cat", m.Name);
         Assert.Equal(96, m.Types[0].Size);      // module-data descriptor
+    }
+
+    [Fact]
+    public void Real_32_and_64_bit_builds_encode_different_type_layouts()
+    {
+        var m32 = DisModule.Load(Path.Combine(FixtureRoot, "purgatorio32", "cat.dis"), WordSize.Bits32);
+        var m64 = DisModule.Load(Path.Combine(FixtureRoot, "purgatorio64", "cat.dis"), WordSize.Bits64);
+
+        // Same source, same instruction count, but pointer-sized layout differs.
+        Assert.Equal(92, m32.InstructionCount);
+        Assert.Equal(92, m64.InstructionCount);
+        Assert.Equal(48, m32.Types[0].Size);
+        Assert.Equal(96, m64.Types[0].Size);
+        Assert.Equal(640, m32.StackSize);
+        Assert.Equal(1280, m64.StackSize);
+        Assert.Equal(new byte[] { 0xff, 0xf0 }, m32.Types[0].PointerMap);
+        Assert.Equal(new byte[] { 0xff, 0xf0 }, m64.Types[0].PointerMap);
     }
 
     [Fact]

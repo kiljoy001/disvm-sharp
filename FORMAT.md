@@ -97,35 +97,68 @@ section. `DIND`/`DAPOP` drive the loader's 4-deep array-address stack
 
 ## 5. 32-bit vs 64-bit: confirmed differences
 
-The .dis *container* has **no word-size field**. The same bytes are accepted
-by the 32-bit and 64-bit trees; the VM's `WordSize` API argument selects the
-runtime layout. This was confirmed by parsing `cat.dis` from
-`purgatorio-64/dis` (64-bit tree) and `.ref/infernode-bin/dis` (32-bit
-binaries): both have `isize=92`, `dsize=96`, `hsize=6`, `lsize=1`,
-`entry=0`, `entryt=5`, the same type sizes (96/80/88/128/…) and the same
-pointer maps. They differ only in `rt` (`0x40` vs `0xC0`, i.e. HASEXCEPT)
-and the signature/trailing bytes.
+The .dis *container* has **no word-size field**, but the bytes it carries are
+**ABI-specific**. The compiler emits type sizes, pointer maps and stack sizes
+for the target word size (`IBY2WD`), so a module built by 32-bit Limbo must be
+run by a 32-bit VM and a module built by 64-bit Limbo by a 64-bit VM. This was
+confirmed against both real trees:
+
+| File | 32-bit tree (`purgatorio/dis`) | 64-bit tree (`purgatorio-64/dis`) |
+|------|-------------------------------|-----------------------------------|
+| `cat.dis` stack size | 640 | 1280 |
+| `cat.dis` type 0 size / map | 48 / `ff f0` | 96 / `ff f0` |
+| `cat.dis` type 2 size | 40 | 80 |
+| `seq.dis` type 0 size / map | 96 / `f0 07 ff` | 176 / `f0 1f fc` |
+| `cp.dis` type 0 size / map | 208 / `ff 00 00 7f ff db c0` | 408 / `ff 00 00 ff ff b7 80` |
+
+The pointer maps have the same *shape* but the object sizes and some byte
+offsets scale with `sizeof(void*)` (non-pointer `int`/`byte` fields do not, so
+`cp` is not a clean 2×). `.ref/infernode-bin` turned out to be a 64-bit
+x86-64 build (`file` on its `emu`/`limbo`), not a 32-bit fixture; the genuine
+32-bit fixtures are `purgatorio/dis`, `inferno-os/dis` etc. (`IBY2WD = 4`).
 
 | Item | 32-bit | 64-bit | Status |
 |------|--------|--------|--------|
-| Magic / header fields | same | same | confirmed, load.c:159-196 |
+| Magic / header field layout | same | same | confirmed, load.c:159-196 |
 | Operand encoding | same | same | confirmed, load.c:13-44 |
 | `DEFW`/link-signature storage on disk | 4 bytes | 4 bytes | confirmed, load.c:46-60 |
 | `WORD` in memory (`IBY2WD`) | 4 bytes | 8 bytes | confirmed, isa.h:226 |
-| Type `size`/`np` bytes on disk | same bytes | same bytes | confirmed only for `cat.dis`; wider survey TODO |
-| Pointer-field offsets in descriptors | 4-byte stride | 8-byte stride | TODO: verify against a module with pointer-bearing structs |
-| `int` (Dis `w`) semantics | 32-bit, sign-extended into slot | same | confirmed by xec.c:30-35 `CW()`; runtime tests TODO |
+| Stack size (`ss`) | 4-byte-slot build | 8-byte-slot build | confirmed, cat/seq/cp |
+| Type `size` bytes on disk | ABI-specific | ABI-specific | confirmed, table above |
+| Pointer-slot stride in map | 4 bytes | 8 bytes | confirmed, cat type 2 offsets |
+| `int` (Dis `w`) semantics | 32-bit, sign-extended into slot | same | confirmed, xec.c:30-35 |
 | `big` (`l`) | 64-bit | 64-bit | confirmed, interp.h:7 |
 | `real` (`f`) | 64-bit IEEE | 64-bit IEEE | confirmed, interp.h:9 |
-| Stack/frame alignment | word-sized | word-sized | TODO |
 
-Consequence for the API: `DisModule.Load(..., WordSize)` parses one format;
-`WordSize` is carried on the module for the later loader/heap/interpreter
-slices, not used to choose between two incompatible parsers. If a future
-fixture shows type layouts encoded differently per tree, that becomes a
-loader variant and will be documented here before code changes.
+Consequence for the API: `DisModule.Load(..., WordSize)` uses one parser, but
+`WordSize` is not cosmetic — it selects the slot stride used to walk the
+descriptor maps and allocate frames/data. Pairing a 32-bit image with a
+64-bit VM is a caller error; the two modes are deliberately tested apart
+(`HeapTests.Word_size_modes_use_different_slot_stride`).
 
-## 6. Out of scope for v1
+## 6. Heap and type model (slice b)
+
+`DisHeap` is a managed object heap with a precise **mark/sweep** collector
+(the same reachability rule as `libinterp/gc.c` / `heap.c` `markheap`,
+`scanptrs`, `initmem`). Objects are addressed by pointer-sized handles so one
+implementation serves both modes; `-1` is Dis `H` (nil).
+
+* Allocation is descriptor-driven: `DisAdt` data is `Type.Size` bytes;
+  `DisArray` storage is `element.Type.Size * length`; strings store UTF-8
+  bytes (Limbo indexing yields a byte).
+* Pointer slots are set to `-1` on allocation, non-pointer slots to zero,
+  matching `heapz()` + `initmem()` (`heap.c:336-399`).
+* The collector scans exactly the slots selected by the pointer map, at the
+  mode's word stride. A handle written into a non-pointer slot does not retain
+  its target (`HeapTests.Gc_follows_only_descriptor_pointer_slots`).
+* Arrays are scanned element-by-element with the element descriptor; list
+  cells scan tail and a pointer-typed head. Module refs and strings have no
+  outgoing edges.
+* `WordLayout` provides word/big/real/byte/handle access at either stride.
+  Dis `int` is 32-bit and sign-extended into a word slot (`xec.c:30-35`);
+  `big` and `real` are always 8 bytes.
+
+## 7. Out of scope for v1
 
 * No JIT: interpreter only. `MUSTCOMPILE` modules are parsed but cannot run
   until a compiler exists; this is a documented v1 limitation.
