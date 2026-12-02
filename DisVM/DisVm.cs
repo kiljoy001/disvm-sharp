@@ -90,6 +90,10 @@ public sealed class DisVm
 
         var entryType = module.GetType(module.EntryType)
             ?? throw new DisRuntimeException($"module {module.Name} has no entry frame type");
+        if (args is { Length: > 0 } && entryType.Size < 10 * Layout.WordBytes)
+            throw new DisRuntimeException(
+                $"entry frame {entryType.Size} bytes is too small for a {WordSize}-bit VM " +
+                "(the .dis image was probably compiled for the other word size)");
         var entryFrame = AllocateFrame(entryType, module);
         InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
         _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);

@@ -133,8 +133,11 @@ x86-64 build (`file` on its `emu`/`limbo`), not a 32-bit fixture; the genuine
 Consequence for the API: `DisModule.Load(..., WordSize)` uses one parser, but
 `WordSize` is not cosmetic — it selects the slot stride used to walk the
 descriptor maps and allocate frames/data. Pairing a 32-bit image with a
-64-bit VM is a caller error; the two modes are deliberately tested apart
-(`HeapTests.Word_size_modes_use_different_slot_stride`).
+64-bit VM is a caller error. The VM catches the common case at run time: a
+module entry frame smaller than `10*WORD` cannot hold the register/argument
+ABI and is rejected with a word-size diagnostic. The modes are deliberately
+tested apart (`HeapTests.Word_size_modes_use_different_slot_stride`,
+`WordSizeSemanticsTests`), including a 32-bit image run in a 64-bit VM.
 
 ## 6. Heap and type model (slice b)
 
