@@ -26,7 +26,9 @@ public sealed class DisVm
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
     private readonly List<DisProgFaultEventArgs> _faults = new();
+    private readonly Dictionary<Task, Action> _pendingIo = new();
     private readonly List<DisProcess> _processes = new();
+    private readonly List<P9Mount> _mounts = new();
 
     private DisModule? _module;
     private byte[] _mp = Array.Empty<byte>();
@@ -93,6 +95,15 @@ public sealed class DisVm
     /// <summary>Makes a native module available to ILOAD by name (e.g. SysNative.Create).</summary>
     public void RegisterNativeModule(DisNativeModule module) => _natives[module.Name] = module;
 
+    /// <summary>Mount a connected NinePSharp client at a namespace prefix (e.g. /dom).</summary>
+    public void Mount9P(string prefix, NinePSharp.Client.NinePClient client)
+        => _mounts.Add(P9Mount.Connect(prefix, client));
+
+    public IReadOnlyList<P9Mount> Mounts => _mounts;
+
+    internal P9Mount? FindMount(string path)
+        => _mounts.FirstOrDefault(m => m.Under(path));
+
     /// <summary>Looks up a loaded module by its declared module name.</summary>
     public bool TryResolveModule(string name, out DisModule module)
         => _modules.TryGetValue(name, out module!);
@@ -113,6 +124,7 @@ public sealed class DisVm
         _ready.Clear();
         _sleeping.Clear();
         _faults.Clear();
+        _pendingIo.Clear();
         _processes.Clear();
         _nextFrame = 0;
         _nextPid = 0;
@@ -142,6 +154,14 @@ public sealed class DisVm
         {
             if (_ready.Count == 0)
             {
+                if (_pendingIo.Count > 0)
+                {
+                    var done = Task.WhenAny(_pendingIo.Keys).GetAwaiter().GetResult();
+                    var action = _pendingIo[done];
+                    _pendingIo.Remove(done);
+                    action();
+                    continue;
+                }
                 if (!AdvanceClock())
                     throw new DisRuntimeException("all processes are blocked (deadlock); no runnable process or sleeper");
                 continue;
@@ -273,6 +293,23 @@ public sealed class DisVm
                 raw.Add((p.Mp, mpType));
         }
         Heap.CollectWithRawRoots(roots, raw);
+    }
+
+    /// <summary>
+    /// Park the current Prog on an asynchronous host operation (9P Tread).
+    /// The scheduler waits without spinning; the continuation runs on the VM
+    /// thread when the task completes and writes the native return value.
+    /// </summary>
+    public void BlockCurrentOn(Task task, Action onCompleted)
+    {
+        var p = _current ?? throw new DisRuntimeException("blocking IO outside a process");
+        p.State = ProcessState.Io;
+        _pendingIo[task] = () =>
+        {
+            onCompleted();
+            p.State = ProcessState.Ready;
+            _ready.Enqueue(p);
+        };
     }
 
     /// <summary>

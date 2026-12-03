@@ -77,8 +77,8 @@ public sealed class DisHeap
     }
 
     public DisFd NewFd(int fd, bool readable, bool writable,
-        Stream? stream = null, TextWriter? writer = null)
-        => Add(new DisFd(fd, readable, writable, stream, writer), 0);
+        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null)
+        => Add(new DisFd(fd, readable, writable, stream, writer, p9), 0);
 
     /// <summary>Allocate a typed channel. Capacity is in values, not bytes.</summary>
     public DisChannel NewChannel(DisTypeDescriptor? elementType, int capacity)

@@ -128,6 +128,20 @@ widget raster + `DrawInputEvent` back-channel), not mapping Tk widgets to
 Blazor components. The Avalonia Tk backend stays native-control based. See
 `FORMAT.md` §14 for the direction and frame-cost notes.
 
+## 9P mounts
+
+Before `Run`, mount a connected NinePSharp client:
+
+```csharp
+var client = new NinePSharp.Client.NinePClient(clientStream);
+vm.Mount9P("/dom", client);
+```
+
+`Sys->open/read/write/create` under `/dom` are served by 9P Twalk/Topen/Tread/
+Twrite/Tcreate; a delayed Tread parks the Dis Prog and the scheduler waits on
+the task (no spin). Paths outside mounts use the existing sandbox. See
+`FORMAT.md` §15 for the test proof and v1 gaps.
+
 ## Deliberate v1 gaps
 
 | Area | Status |

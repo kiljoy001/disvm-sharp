@@ -100,13 +100,14 @@ public sealed class DisModuleRef : DisHeapObject
 public sealed class DisFd : DisHeapObject
 {
     internal DisFd(int fd, bool readable, bool writable,
-        Stream? stream = null, TextWriter? writer = null)
+        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null)
     {
         Fd = fd;
         Readable = readable;
         Writable = writable;
         Stream = stream;
         Writer = writer;
+        P9 = p9;
     }
 
     public int Fd { get; }
@@ -114,4 +115,5 @@ public sealed class DisFd : DisHeapObject
     public bool Writable { get; }
     public Stream? Stream { get; }
     public TextWriter? Writer { get; }
+    public P9File? P9 { get; }
 }

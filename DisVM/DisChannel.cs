@@ -31,6 +31,7 @@ internal enum ProcessState
     Send,
     Recv,
     Sleeping,
+    Io,
     Done,
 }
 

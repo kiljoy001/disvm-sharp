@@ -122,6 +122,15 @@ public static class SysNative
             int mode = vm.ReadArgWord(frame, 1);
             try
             {
+                var mount = vm.FindMount(path);
+                if (mount is not null)
+                {
+                    var pfile = mount.Open(path, mode);
+                    var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pfile);
+                    vm.SetReturnHandle(frame, pfd.Handle);
+                    vm.LastError = "";
+                    return;
+                }
                 var host = HostPath(path);
                 var access = (mode & 3) switch
                 {
@@ -146,8 +155,19 @@ public static class SysNative
         public void Create(DisVm vm, DisFrame frame)
         {
             string path = vm.ReadArgString(frame, 0) ?? throw new DisRuntimeException("Sys->create: nil path");
+            int mode = vm.ReadArgWord(frame, 1);
+            int perm = vm.ReadArgWord(frame, 2);
             try
             {
+                var mount = vm.FindMount(path);
+                if (mount is not null)
+                {
+                    var pfile = mount.Create(path, mode, perm);
+                    var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pfile);
+                    vm.SetReturnHandle(frame, pfd.Handle);
+                    vm.LastError = "";
+                    return;
+                }
                 var host = HostPath(path);
                 var fs = new FileStream(host, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite);
                 var fd = vm.Heap.NewFd(_nextFd++, true, true, stream: fs);
@@ -164,7 +184,7 @@ public static class SysNative
 
         public void Read(DisVm vm, DisFrame frame)
         {
-            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Stream is null)
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd)
             {
                 vm.SetReturnWord(frame, -1);
                 return;
@@ -173,8 +193,25 @@ public static class SysNative
                 throw new DisRuntimeException("Sys->read: bad buffer");
             int n = vm.ReadArgWord(frame, 2);
             if (n < 0 || n > a.Length) n = a.Length;
-            int got = fd.Stream.Read(a.Data, 0, n);
-            vm.SetReturnWord(frame, got);
+            if (fd.P9 is { } p9)
+            {
+                var task = p9.ReadAsync(n);
+                vm.BlockCurrentOn(task, () =>
+                {
+                    var data = task.GetAwaiter().GetResult();
+                    int got = Math.Min(data.Length, a.Data.Length);
+                    Array.Copy(data, a.Data, got);
+                    vm.SetReturnWord(frame, got);
+                });
+                return;
+            }
+            if (fd.Stream is null)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+            int gotHost = fd.Stream.Read(a.Data, 0, n);
+            vm.SetReturnWord(frame, gotHost);
         }
 
         public void Write(DisVm vm, DisFrame frame)
@@ -185,6 +222,13 @@ public static class SysNative
                 throw new DisRuntimeException("Sys->write: bad buffer");
             int n = vm.ReadArgWord(frame, 2);
             if (n < 0 || n > a.Length) n = a.Length;
+            if (fd.P9 is { } p9)
+            {
+                var chunk = new byte[n];
+                Array.Copy(a.Data, chunk, n);
+                vm.SetReturnWord(frame, p9.WriteAsync(chunk).GetAwaiter().GetResult());
+                return;
+            }
             if (fd.Writer is not null)
             {
                 fd.Writer.Write(Encoding.UTF8.GetString(a.Data, 0, n));
@@ -218,6 +262,7 @@ public static class SysNative
                 vm.SetReturnWord(frame, -1);
                 return;
             }
+            fd.P9?.Close();
             fd.Stream?.Dispose();
             _fds.Remove(fd.Fd);
             vm.SetReturnWord(frame, 0);

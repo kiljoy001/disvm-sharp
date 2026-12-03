@@ -22,4 +22,9 @@
     <None Include="..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
   </ItemGroup>
 
+
+  <ItemGroup>
+    <PackageReference Include="NinePSharp.Client" Version="0.2.5" />
+  </ItemGroup>
+
 </Project>

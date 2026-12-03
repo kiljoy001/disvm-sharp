@@ -507,3 +507,34 @@ widget paths and event-string format with it. The tklib usage patterns probed
 in slice (i) (stopwatch widget tree, `send chan value` events) are the
 compatibility bar. This is recorded as direction only; no web Tk code is
 started.
+
+## 15. 9P mounts for Limbo paths (NinePSharp)
+
+The host can mount a connected NinePSharp 9P2000 client at a Dis namespace
+prefix before `Run`:
+
+```csharp
+var client = new NinePSharp.Client.NinePClient(clientStream);
+vm.Mount9P("/dom", client);   // negotiates Tversion + Tattach
+```
+
+`Sys->open`, `read`, `write` and `create` for paths under `/dom` are served by
+9P `Twalk`/`Topen`/`Tread`/`Twrite`/`Tcreate`; paths outside the mount keep the
+existing sandboxed host-file behaviour. Each open gets its own fid and offset.
+`Tread` is asynchronous: the Prog is parked in `ProcessState.Io` and the
+scheduler waits on the pending task (no spin); when it completes the native
+return value is written and the Prog is re-queued. `Twrite`/`Tcreate` are
+issued synchronously on the VM thread in this slice.
+
+Test proof: `TestNinePServer` exposes `/data/text` and `/data/event`; the
+32-bit `domtest32.dis` writes `one`, blocks on the event file, then writes
+`two`. The test signals the event and asserts writes `[one, two]`, exit 0.
+`domcount.b` (`domcount32.dis`) is the resume-site applet: it reads the button
+event path and increments the span text path; paths are constants at the top
+of the source and default to
+`/dom/html/body/div[1]/span[1]/text` and
+`/dom/html/body/div[1]/button[1]/event`.
+
+v1 gaps: no `Rstat`/`Rreaddir`/`Tremove`/`Twstat`, no 9P2000.L extensions or
+auth, one attached root per mount, and `Sys->close` clunks the 9P fid only for
+explicitly closed fds.
