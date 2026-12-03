@@ -1251,7 +1251,9 @@ public sealed class DisVm
                 int h = RdP(Source(inst));
                 if (Heap.Resolve(h) is not DisArray a)
                     throw new DisRuntimeException("index source is not an array");
-                int index = RdW(Destination(inst));
+                int index = (inst.Add & 7) == 2
+                    ? inst.Dest1!.Value
+                    : RdW(Destination(inst));
                 if (index < 0 || index >= a.Length)
                     throw new DisRuntimeException("array index out of bounds");
                 int elemSize = op switch

@@ -431,3 +431,33 @@ v1 gap: host events are queued in `DrawNative.InputEvents`; the Draw
 Wmcontext channel (`ptr`/`kbd`/`ctl`) is not yet exposed to Limbo. That is the
 remaining piece for real interactive Draw programs and is deferred with the Tk
 work.
+
+## 13. Tk-on-Avalonia subset (slice i)
+
+Native `"Tk"` binds `module/tk.m` commands through `TkNative` in DisVM.Gui.
+Widgets are mapped to an `ITkHost`; `AvaloniaTkHost` creates Avalonia controls
+(native look is intended), while tests use `FakeTkHost` because no Avalonia
+headless-platform package is included. Command strings are split with Tcl/Tk
+brace rules.
+
+| Surface | Supported |
+|---|---|
+| widgets | frame, label, button, entry, listbox, scrollbar, canvas |
+| toplevel | `toplevel`, `namechan`, `cmd`, `update`, `pack`, `pack propagate` |
+| widget commands | `configure -text/-label`, `set`, `invoke`, `dirty` (no-op) |
+| events | button `-command {send chan value}` queues the value on the named Tk channel |
+| canvas | a Draw `DisImage` surface; `AvaloniaTkHost` presents it in an `Image` |
+
+Named gaps: text widget, menu, scale, image widgets, canvas *items* (canvas is
+only a drawable surface), Tk bindings/focus/traversal model, scrollbar
+attachment semantics (it exists as a control but not tied to a listbox),
+`pointer`/`keyboard` native routing into Tk widgets, and the full Wmclient/
+Tkclient/Titlebar stack.
+
+Probe program: `appl/wm/stopwatch.b` (imports Sys, Draw, Tk, Tkclient,
+Daytime). We use its widget-tree command subset
+(`frame`, `button`, `label`, `pack`, `update`) via the real `tktest.b` fixture
+compiled with local limbo. Trimmed: Tkclient/Wmlib/Titlebar window chrome,
+Daytime and the timer loop. Button invoke on `.f.b1` delivers `start` to the
+`cmd` channel; label configure state is observable; unknown widget returns a
+Tk-style error string rather than crashing the VM.

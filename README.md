@@ -99,6 +99,15 @@ The same `DrawNative` host is driven headlessly by
 `DrawNativeTests.Real_drawtest_program_renders_exact_pixels_headless`
 (`HeadlessDisplayHost`), which is the executable form of this example.
 
+## Tk subset on Avalonia
+
+`TkNative` implements the tk.m command surface for frame/label/button/entry/
+listbox/scrollbar/canvas, Tk-style paths and brace parsing, and button
+`-command {send chan value}` events. `AvaloniaTkHost` maps these to Avalonia
+controls; tests use `FakeTkHost` (no Avalonia headless platform package).
+Canvas is a Draw image surface; canvas items are not implemented. See
+`FORMAT.md` §13 for the command/widget coverage table and named gaps.
+
 ## Deliberate v1 gaps
 
 | Area | Status |
