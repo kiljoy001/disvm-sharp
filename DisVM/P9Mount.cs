@@ -17,13 +17,23 @@ public sealed class P9Mount
     public NinePClient Client { get; }
     public uint RootFid { get; }
 
-    public static P9Mount Connect(string prefix, NinePClient client)
+    public static P9Mount From(string prefix, NinePClient client, uint rootFid)
     {
         var p = prefix.TrimEnd('/');
         if (p.Length == 0) p = "/";
-        client.VersionAsync().GetAwaiter().GetResult();
+        return new P9Mount(p, client, rootFid);
+    }
+
+    public static P9Mount Connect(string prefix, NinePClient client)
+        => ConnectAsync(prefix, client).GetAwaiter().GetResult();
+
+    public static async Task<P9Mount> ConnectAsync(string prefix, NinePClient client)
+    {
+        var p = prefix.TrimEnd('/');
+        if (p.Length == 0) p = "/";
+        await client.VersionAsync();
         uint fid = client.GetNextFid();
-        client.AttachAsync(fid, NinePConstants.NoFid, "root", "/").GetAwaiter().GetResult();
+        await client.AttachAsync(fid, NinePConstants.NoFid, "root", "/");
         return new P9Mount(p, client, fid);
     }
 
@@ -36,13 +46,16 @@ public sealed class P9Mount
     }
 
     public P9File Open(string path, int mode)
+        => OpenAsync(path, mode).GetAwaiter().GetResult();
+
+    public async Task<P9File> OpenAsync(string path, int mode)
     {
         uint fid = Client.GetNextFid();
         var comps = Components(path);
-        var walk = Client.WalkAsync(RootFid, fid, comps).GetAwaiter().GetResult();
+        var walk = await Client.WalkAsync(RootFid, fid, comps);
         if (walk.Wqid.Length != comps.Length)
         {
-            Client.ClunkAsync(fid).GetAwaiter().GetResult();
+            await Client.ClunkAsync(fid);
             throw new DisRuntimeException($"9P: path not found: {path}");
         }
         byte flags = (mode & 3) switch
@@ -51,20 +64,23 @@ public sealed class P9Mount
             2 => NinePConstants.ORDWR,
             _ => NinePConstants.OREAD,
         };
-        Client.OpenAsync(fid, flags).GetAwaiter().GetResult();
+        await Client.OpenAsync(fid, flags);
         return new P9File(Client, fid);
     }
 
     public P9File Create(string path, int mode, int perm)
+        => CreateAsync(path, mode, perm).GetAwaiter().GetResult();
+
+    public async Task<P9File> CreateAsync(string path, int mode, int perm)
     {
         var comps = Components(path);
         if (comps.Length == 0) throw new DisRuntimeException("9P: cannot create at mount root");
         string name = comps[^1];
         uint dirFid = Client.GetNextFid();
-        var walk = Client.WalkAsync(RootFid, dirFid, comps[..^1]).GetAwaiter().GetResult();
+        var walk = await Client.WalkAsync(RootFid, dirFid, comps[..^1]);
         if (walk.Wqid.Length != comps.Length - 1)
         {
-            Client.ClunkAsync(dirFid).GetAwaiter().GetResult();
+            await Client.ClunkAsync(dirFid);
             throw new DisRuntimeException($"9P: parent not found: {path}");
         }
         byte flags = (mode & 3) switch
@@ -74,7 +90,7 @@ public sealed class P9Mount
             _ => NinePConstants.OREAD,
         };
         // Create returns a fid on the new file when the server supports it.
-        Client.CreateAsync(dirFid, name, (uint)perm, flags).GetAwaiter().GetResult();
+        await Client.CreateAsync(dirFid, name, (uint)perm, flags);
         return new P9File(Client, dirFid);
     }
 }
@@ -106,5 +122,6 @@ public sealed class P9File
         return (int)r.Count;
     }
 
-    public void Close() => Client.ClunkAsync(Fid).GetAwaiter().GetResult();
+    public void Close() => CloseAsync().GetAwaiter().GetResult();
+    public Task CloseAsync() => Client.ClunkAsync(Fid);
 }

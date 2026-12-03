@@ -595,3 +595,24 @@ Host substitutions are deliberate: .NET GC backs host allocations while
 `DisHeap` keeps Dis pointer-map tracing; .NET tasks back blocking 9P Tread;
 SysNative/9P replace kernel device/namespace machinery. Namespace calls in
 the sweep are no-ops rather than a reimplemented namespace.
+
+### Async host API (browser/WASM)
+
+Single-threaded hosts (Blazor WASM) must not block on monitors. Use:
+
+```csharp
+await vm.Mount9PAsync("/dom", client);
+var run = vm.RunAsync(module, budget, args);
+// ...from a click handler:
+server.Click();          // completes the delayed event read
+var result = await run;  // no Task.GetAwaiter().GetResult(), no spin
+```
+
+`Mount9PAsync` awaits Tversion/Tattach; `RunAsync` awaits
+`Task.WhenAny(pending 9P tasks)` and resumes the parked Prog, so mount
+open/create and Tread/Twrite are awaited cooperatively. The synchronous
+`Mount9P`/`Run` API remains for desktop/tests and uses the same pending-IO
+mechanism with a blocking wait. The async path is proven by
+`Async_mount_and_RunAsync_await_event_on_one_thread`, which runs
+`domtest32.dis`, awaits the event read, manually completes it, and observes
+`[one, two]` without a thread-per-Prog or monitor wait.

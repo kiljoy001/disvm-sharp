@@ -134,12 +134,14 @@ Before `Run`, mount a connected NinePSharp client:
 
 ```csharp
 var client = new NinePSharp.Client.NinePClient(clientStream);
-vm.Mount9P("/dom", client);
+await vm.Mount9PAsync("/dom", client);
+var result = await vm.RunAsync(module);
 ```
 
 `Sys->open/read/write/create` under `/dom` are served by 9P Twalk/Topen/Tread/
-Twrite/Tcreate; a delayed Tread parks the Dis Prog and the scheduler waits on
-the task (no spin). Paths outside mounts use the existing sandbox. See
+Twrite/Tcreate; a delayed Tread parks the Dis Prog and the scheduler awaits
+the task (no spin). Use `Mount9PAsync`/`RunAsync` on single-threaded browser
+hosts; the synchronous API remains for desktop. Paths outside mounts use the existing sandbox. See
 `FORMAT.md` §15 for the test proof and v1 gaps.
 
 ## Direction

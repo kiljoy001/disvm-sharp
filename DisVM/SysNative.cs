@@ -150,10 +150,18 @@ public static class SysNative
                 var mount = vm.FindMount(path);
                 if (mount is not null)
                 {
-                    var pfile = mount.Open(path, mode);
-                    var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pfile);
-                    vm.SetReturnHandle(frame, pfd.Handle);
-                    vm.LastError = "";
+                    var task = mount.OpenAsync(path, mode);
+                    vm.BlockCurrentOn(task, () =>
+                    {
+                        try
+                        {
+                            var pf = task.GetAwaiter().GetResult();
+                            var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pf);
+                            vm.SetReturnHandle(frame, pfd.Handle);
+                            vm.LastError = "";
+                        }
+                        catch (Exception e) { vm.LastError = e.Message; vm.SetReturnHandle(frame, -1); }
+                    });
                     return;
                 }
                 var host = HostPath(path);
@@ -187,10 +195,18 @@ public static class SysNative
                 var mount = vm.FindMount(path);
                 if (mount is not null)
                 {
-                    var pfile = mount.Create(path, mode, perm);
-                    var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pfile);
-                    vm.SetReturnHandle(frame, pfd.Handle);
-                    vm.LastError = "";
+                    var task = mount.CreateAsync(path, mode, perm);
+                    vm.BlockCurrentOn(task, () =>
+                    {
+                        try
+                        {
+                            var pf = task.GetAwaiter().GetResult();
+                            var pfd = vm.Heap.NewFd(0, (mode & 3) != OWRITE, (mode & 3) != OREAD, p9: pf);
+                            vm.SetReturnHandle(frame, pfd.Handle);
+                            vm.LastError = "";
+                        }
+                        catch (Exception e) { vm.LastError = e.Message; vm.SetReturnHandle(frame, -1); }
+                    });
                     return;
                 }
                 var host = HostPath(path);
@@ -251,7 +267,12 @@ public static class SysNative
             {
                 var chunk = new byte[n];
                 Array.Copy(a.Data, chunk, n);
-                vm.SetReturnWord(frame, p9.WriteAsync(chunk).GetAwaiter().GetResult());
+                var task = p9.WriteAsync(chunk);
+                vm.BlockCurrentOn(task, () =>
+                {
+                    try { vm.SetReturnWord(frame, task.GetAwaiter().GetResult()); }
+                    catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
+                });
                 return;
             }
             if (fd.Writer is not null)
@@ -289,7 +310,13 @@ public static class SysNative
                 vm.SetReturnWord(frame, -1);
                 return;
             }
-            fd.P9?.Close();
+            if (fd.P9 is { } p9)
+            {
+                var task = p9.CloseAsync();
+                vm.BlockCurrentOn(task, () => vm.SetReturnWord(frame, 0));
+                _fds.Remove(fd.Fd);
+                return;
+            }
             fd.Stream?.Dispose();
             _fds.Remove(fd.Fd);
             vm.SetReturnWord(frame, 0);

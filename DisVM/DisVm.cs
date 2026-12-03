@@ -96,8 +96,12 @@ public sealed class DisVm
     public void RegisterNativeModule(DisNativeModule module) => _natives[module.Name] = module;
 
     /// <summary>Mount a connected NinePSharp client at a namespace prefix (e.g. /dom).</summary>
-    public void Mount9P(string prefix, NinePSharp.Client.NinePClient client)
-        => _mounts.Add(P9Mount.Connect(prefix, client));
+    public void Mount9P(string prefix, NinePSharp.Client.NinePClient client, uint? rootFid = null)
+        => _mounts.Add(rootFid is { } fid ? P9Mount.From(prefix, client, fid) : P9Mount.Connect(prefix, client));
+
+    /// <summary>Async mount for single-threaded browser hosts (no monitor wait).</summary>
+    public async Task Mount9PAsync(string prefix, NinePSharp.Client.NinePClient client, uint? rootFid = null)
+        => _mounts.Add(rootFid is { } fid ? P9Mount.From(prefix, client, fid) : await P9Mount.ConnectAsync(prefix, client));
 
     public IReadOnlyList<P9Mount> Mounts => _mounts;
 
@@ -263,6 +267,113 @@ public sealed class DisVm
         if (p.State == ProcessState.Done) return;
         p.State = ProcessState.Ready;
         _ready.Enqueue(p);
+    }
+
+    /// <summary>
+    /// Async execution for single-threaded hosts (Blazor WASM). Pending 9P
+    /// operations are awaited instead of blocking on tasks/monitors, so a
+    /// render/event loop can drive the VM. The sync Run API is unchanged.
+    /// </summary>
+    public async Task<DisExecutionResult> RunAsync(DisModule module, long instructionBudget = 1_000_000, string[]? args = null)
+    {
+        _module = module;
+        _mp = CreateModuleData(module);
+        _frames.Clear();
+        _ready.Clear();
+        _sleeping.Clear();
+        _faults.Clear();
+        _pendingIo.Clear();
+        _processes.Clear();
+        _nextFrame = 0;
+        _nextPid = 0;
+        _executed = 0;
+        _budget = instructionBudget;
+        _halted = false;
+        _exitCode = 0;
+        _exitMessage = null;
+        _clockMs = 0;
+
+        var entryType = module.GetType(module.EntryType)
+            ?? throw new DisRuntimeException($"module {module.Name} has no entry frame type");
+        if (args is { Length: > 0 } && entryType.Size < 10 * Layout.WordBytes)
+            throw new DisRuntimeException(
+                $"entry frame {entryType.Size} bytes is too small for a {WordSize}-bit VM");
+        var entryFrame = AllocateFrame(entryType, module);
+        InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
+        _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
+        _processes.Add(_mainProcess);
+        _current = _mainProcess;
+        _frame = entryFrame;
+        _pc = module.EntryPc;
+        _ready.Enqueue(_mainProcess);
+
+        while (!_halted)
+        {
+            if (_ready.Count == 0)
+            {
+                if (_pendingIo.Count > 0)
+                {
+                    var done = await Task.WhenAny(_pendingIo.Keys);
+                    var action = _pendingIo[done];
+                    _pendingIo.Remove(done);
+                    action();
+                    continue;
+                }
+                if (!AdvanceClock())
+                    throw new DisRuntimeException("all processes are blocked (deadlock); no runnable process or sleeper");
+                continue;
+            }
+
+            var p = _ready.Dequeue();
+            _current = p;
+            LoadProcess(p);
+            p.State = ProcessState.Running;
+
+            int quantum = Quantum;
+            while (quantum-- > 0 && p.State == ProcessState.Running && !_halted)
+            {
+                if (_pc < 0 || _pc >= p.Module.InstructionCount)
+                    throw new DisRuntimeException($"pc {_pc} outside module code");
+                if (_budget-- <= 0)
+                    throw new DisRuntimeException("instruction budget exceeded");
+                var inst = p.Module.Instructions[_pc];
+                _pc++;
+                _executed++;
+                try { Execute(inst); }
+                catch (DisRaiseException ex)
+                {
+                    var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
+                    _faults.Add(fault);
+                    ProgFaulted?.Invoke(this, fault);
+                    if (ReferenceEquals(p, _mainProcess))
+                    {
+                        _exitCode = ex.Value.StartsWith("fail:", StringComparison.Ordinal) ? 1 : 0;
+                        _exitMessage = ex.Value;
+                        _halted = true;
+                    }
+                    p.State = ProcessState.Done;
+                }
+                catch (DisRuntimeException ex)
+                {
+                    var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
+                    _faults.Add(fault);
+                    ProgFaulted?.Invoke(this, fault);
+                    if (ReferenceEquals(p, _mainProcess)) throw;
+                    p.State = ProcessState.Done;
+                }
+                SaveProcess(p);
+            }
+
+            if (p.State == ProcessState.Running)
+            {
+                p.State = ProcessState.Ready;
+                _ready.Enqueue(p);
+            }
+        }
+
+        var resultFrame = _mainProcess.Frame;
+        return new DisExecutionResult(resultFrame, _exitCode, _exitMessage, _executed,
+            _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
     }
 
     /// <summary>
