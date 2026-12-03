@@ -34,7 +34,7 @@ var module = DisModule.Load("/path/to/cat.dis", WordSize.Bits64);
 var result = vm.Run(module, instructionBudget: 100_000,
                     args: new[] { "cat", "/input.txt" });
 
-Console.WriteLine($"exit={result.ExitCode}");
+Console.WriteLine($"exit={result.ExitCode} message={result.ExitMessage}");
 Console.Write(output.ToString());
 ```
 

@@ -6,14 +6,14 @@ not been verified and must not be assumed.
 
 ## Status
 
-| Area | Done | v1 gap |
-|------|------|--------|
+| Area | Done | deliberate v1 gap |
+|------|------|-------------------|
 | Loader | magic (XMAGIC/SMAGIC skip), header, operands, code, heap types, data records, name, external links, HASLDT import groups, exception table | signature verification; `MUSTCOMPILE` execution |
-| Types + heap | descriptor sizes/pointer maps, word/big/real/string/array/list/adt/module values, copy semantics, precise mark/sweep, module-data initialisation | — |
-| Interpreter | arithmetic/logic/conversion/branch, loads/stores, frames/calls/returns, module linkage, addresses/indices, lists/strings, allocation | opcode families listed in §10 |
-| Scheduler + channels | spawn, FIFO run queue, rendezvous/buffered send/recv, sleep queue, ALT *selection helper* | bytecode `IALT`/`INBALT`; `MSPAWN` |
-| Sys | subset in §9 | rest of Sys; Draw/Tk/security/networking |
-| Word size | 32/64 slot stride, descriptor sizes, stack/argument ABI, mismatch guard | exhaustive parity beyond the tested programs |
+| Types + heap | descriptor sizes/pointer maps, word/big/real/string/array/list/adt/module values, copy semantics, precise mark/sweep, module-data initialisation, Prog-rooted GC | no exception object type |
+| Interpreter | arithmetic/logic/conversion/branch, loads/stores, frames/calls/returns, module linkage, addresses/indices, lists/strings, allocation | opcode families in §10; `RAISE` stops the Prog but handler tables are parsed, not dispatched |
+| Scheduler + channels | spawn, FIFO run queue, rendezvous/buffered send/recv, sleep queue, Prog fault isolation, ALT *selection helper* | bytecode `IALT`/`INBALT`; `MSPAWN` |
+| Sys | subset in §9 with signature-checked links | rest of Sys -> typed link fault; `close`/`exit` are host extensions absent from `sys.m`; Draw/Tk/security/networking |
+| Word size | 32/64 slot stride, descriptor sizes, pointer maps, stack/argument ABI, frame layout, native marshalling, mismatch guard | no exhaustive sweep of every module in both trees |
 
 ## 1. Container layout
 
@@ -128,18 +128,22 @@ offsets scale with `sizeof(void*)` (non-pointer `int`/`byte` fields do not, so
 x86-64 build (`file` on its `emu`/`limbo`), not a 32-bit fixture; the genuine
 32-bit fixtures are `purgatorio/dis`, `inferno-os/dis` etc. (`IBY2WD = 4`).
 
-| Item | 32-bit | 64-bit | Status |
-|------|--------|--------|--------|
-| Magic / header field layout | same | same | confirmed, load.c:159-196 |
-| Operand encoding | same | same | confirmed, load.c:13-44 |
-| `DEFW`/link-signature storage on disk | 4 bytes | 4 bytes | confirmed, load.c:46-60 |
-| `WORD` in memory (`IBY2WD`) | 4 bytes | 8 bytes | confirmed, isa.h:226 |
-| Stack size (`ss`) | 4-byte-slot build | 8-byte-slot build | confirmed, cat/seq/cp |
-| Type `size` bytes on disk | ABI-specific | ABI-specific | confirmed, table above |
-| Pointer-slot stride in map | 4 bytes | 8 bytes | confirmed, cat type 2 offsets |
-| `int` (Dis `w`) semantics | 32-bit, sign-extended into slot | same | confirmed, xec.c:30-35 |
-| `big` (`l`) | 64-bit | 64-bit | confirmed, interp.h:7 |
-| `real` (`f`) | 64-bit IEEE | 64-bit IEEE | confirmed, interp.h:9 |
+| Item | 32-bit | 64-bit | How tested |
+|------|--------|--------|------------|
+| Magic / header field layout | same | same | `LoaderTests` over both fixture trees |
+| Operand encoding | same | same | `LoaderTests`; assembler-built programs |
+| `DEFW`/link-signature storage on disk | 4 bytes | 4 bytes | `LoaderTests`, `SysTests` real links |
+| `WORD` in memory (`IBY2WD`) | 4 bytes | 8 bytes | `WordSizeSemanticsTests`, `WordSizeBranchCoverageTests` |
+| Stack size (`ss`) | 4-byte-slot build | 8-byte-slot build | `Real_32_and_64_bit_builds_encode_different_type_layouts` |
+| Type `size` bytes on disk | ABI-specific | ABI-specific | same test; `WordSizeBranchCoverageTests` (12*WORD) |
+| Pointer-slot stride in map | 4-byte stride | 8-byte stride | `HeapTests`, `WordSizeSemanticsTests`, branch coverage |
+| `int` (Dis `w`) | 32-bit sign-extended into slot | same | `WordSizeSemanticsTests`, arithmetic in both modes |
+| `big` (`l`) / `real` (`f`) / `byte` | 64 / 64 / 8 bits | 64 / 64 / 8 bits | `WordSizeBranchCoverageTests` |
+| Frame register area / locals | 7*4 bytes for 2 locals | 7*8 bytes | `Frame_register_area_scales_with_mode`; call tests both modes |
+| Native arg ABI | args at `8*WORD`, temps 12 bytes | args at `8*WORD`, temps 24 bytes | `ProgLifecycleTests` in both modes; cat/echo capstones |
+| Channel element size / queue tracing | WORD | WORD | `WordSizeBranchCoverageTests`, producer/consumer both |
+| Module-data string init | pointer slot at 4-byte stride | 8-byte stride | `Module_data_string_initialisation_and_pointer_map_follow_mode` |
+| End-to-end | `purgatorio/dis` cat+echo | `purgatorio-64/dis` cat+echo | `SysTests` both modes |
 
 Consequence for the API: `DisModule.Load(..., WordSize)` uses one parser, but
 `WordSize` is not cosmetic — it selects the slot stride used to walk the

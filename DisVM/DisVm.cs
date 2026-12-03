@@ -68,8 +68,13 @@ public sealed class DisVm
     /// <summary>Host writer used by the native Sys subset.</summary>
     public TextWriter Output { get; }
     public WordSize WordSize => Layout.WordSize;
+    /// <summary>Modules registered by name/path for ILOAD.</summary>
     public IReadOnlyDictionary<string, DisModule> Modules => _modules;
+
+    /// <summary>Currently executing frame (inspection/debugging).</summary>
     public DisFrame? CurrentFrame => _frame;
+
+    /// <summary>Current instruction index (inspection/debugging).</summary>
     public int Pc => _pc;
 
     /// <summary>Loads a .dis file in this VM's word size and registers it by name and path.</summary>
@@ -283,6 +288,7 @@ public sealed class DisVm
         _sleeping.Add(p);
     }
 
+    /// <summary>Virtual clock in milliseconds (advanced by sleepers, not wall time).</summary>
     public long CurrentTimeMs => _clockMs;
 
     /// <summary>Faults raised by spawned Progs during the last Run.</summary>
@@ -430,18 +436,23 @@ public sealed class DisVm
     public int ArgumentOffset(int index)
         => 8 * Layout.WordBytes + index * Layout.WordBytes;
 
+    /// <summary>Read native argument <paramref name="index"/> as a Dis word.</summary>
     public int ReadArgWord(DisFrame frame, int index)
         => Layout.ReadWord(frame.Data, ArgumentOffset(index));
 
+    /// <summary>Read native argument <paramref name="index"/> as a Dis big.</summary>
     public long ReadArgBig(DisFrame frame, int index)
         => Layout.ReadBig(frame.Data, ArgumentOffset(index));
 
+    /// <summary>Read native argument <paramref name="index"/> as a Dis real.</summary>
     public double ReadArgReal(DisFrame frame, int index)
         => Layout.ReadReal(frame.Data, ArgumentOffset(index));
 
+    /// <summary>Read native argument <paramref name="index"/> as a heap reference.</summary>
     public DisHeapObject? ReadArgRef(DisFrame frame, int index)
         => Heap.Resolve(Layout.ReadHandle(frame.Data, ArgumentOffset(index)));
 
+    /// <summary>Read native argument <paramref name="index"/> as a Limbo string.</summary>
     public string? ReadArgString(DisFrame frame, int index)
         => (ReadArgRef(frame, index) as DisString)?.ToString();
 
@@ -453,11 +464,19 @@ public sealed class DisVm
         return addr;
     }
 
+    /// <summary>Write a native function's word result through its return address.</summary>
     public void SetReturnWord(DisFrame frame, int value) => Layout.WriteWord(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
+
+    /// <summary>Write a native function's pointer result through its return address.</summary>
     public void SetReturnHandle(DisFrame frame, int handle) => Layout.WriteHandle(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, handle);
+
+    /// <summary>Write a native function's big result through its return address.</summary>
     public void SetReturnBig(DisFrame frame, long value) => Layout.WriteBig(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
+
+    /// <summary>Write a native function's real result through its return address.</summary>
     public void SetReturnReal(DisFrame frame, double value) => Layout.WriteReal(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
 
+    /// <summary>Last native error text, used by %r formatting.</summary>
     public string LastError { get; set; } = "error";
 
     /// <summary>Stops the VM with the given host exit status/status string.</summary>
@@ -468,6 +487,7 @@ public sealed class DisVm
         _halted = true;
     }
 
+    /// <summary>Alias for <see cref="CurrentTimeMs"/>, used by native Sys.</summary>
     public long VirtualTimeMs => _clockMs;
 
     // --- module linkage and addresses ---------------------------------------

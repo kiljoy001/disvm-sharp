@@ -29,6 +29,7 @@ public class HostApiTests
                                 args: new[] { "cat", "/input.txt" });
 
             Assert.Equal(0, result.ExitCode);
+            Assert.Null(result.ExitMessage);
             Assert.Equal("host example\n", output.ToString());
             // --- snippet ends here ---
         }

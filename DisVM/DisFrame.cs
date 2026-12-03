@@ -38,9 +38,16 @@ public sealed class DisProgFaultEventArgs : EventArgs
         Message = message;
     }
 
+    /// <summary>Process id of the faulting Prog.</summary>
     public int ProgId { get; }
+
+    /// <summary>Instruction index where the fault occurred.</summary>
     public int Pc { get; }
+
+    /// <summary>Opcode byte at that instruction.</summary>
     public int Opcode { get; }
+
+    /// <summary>Fault text (raise string or runtime message).</summary>
     public string Message { get; }
 }
 
@@ -61,6 +68,7 @@ public sealed class DisExecutionResult
         Frames = frames;
     }
 
+    /// <summary>Initial Prog's entry frame; its data holds results.</summary>
     public DisFrame EntryFrame { get; }
 
     /// <summary>0 for normal completion, 1 for an unhandled "fail:" raise/exit.</summary>
@@ -69,10 +77,12 @@ public sealed class DisExecutionResult
     /// <summary>Status string supplied by raise or the optional Sys->exit extension.</summary>
     public string? ExitMessage { get; }
 
+    /// <summary>Instructions executed across all Progs.</summary>
     public long InstructionsExecuted { get; }
 
     /// <summary>Final module data (MP) of the initial process.</summary>
     public byte[] ModuleData { get; }
 
+    /// <summary>All frames allocated during the run, keyed by frame handle.</summary>
     public IReadOnlyDictionary<int, DisFrame> Frames { get; }
 }
