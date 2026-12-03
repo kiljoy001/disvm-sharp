@@ -142,6 +142,15 @@ Twrite/Tcreate; a delayed Tread parks the Dis Prog and the scheduler waits on
 the task (no spin). Paths outside mounts use the existing sandbox. See
 `FORMAT.md` §15 for the test proof and v1 gaps.
 
+## Direction
+
+DisVM ports as much purgatorio as possible without an Inferno kernel
+underneath: .NET supplies GC, threads/tasks and host I/O/network; DisVM
+implements only the Dis-level contract programs call. Draw/Tk and the
+cooperative Dis scheduler stay because their semantics are observable; a
+compatibility sweep over the purgatorio 32/64 `.dis` trees tracks what runs
+and what is missing. See `FORMAT.md` §16.
+
 ## Deliberate v1 gaps
 
 | Area | Status |

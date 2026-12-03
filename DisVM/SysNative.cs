@@ -21,9 +21,9 @@ public static class SysNative
     /// <paramref name="sandboxRoot"/>.
     /// </summary>
     /// <returns>A module bindable with <see cref="DisVm.RegisterNativeModule"/>.</returns>
-    public static DisNativeModule Create(TextWriter output, string? sandboxRoot = null)
+    public static DisNativeModule Create(TextWriter output, string? sandboxRoot = null, Stream? stdin = null)
     {
-        var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory());
+        var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory(), stdin ?? Console.OpenStandardInput());
         return new DisNativeModule("Sys")
             // fildes is a real Sys function and is required by every command
             // that talks to stdin/stdout (echo, cat); see module/sys.m.
@@ -37,6 +37,29 @@ public static class SysNative
             .Export("create", unchecked((int)0x54db77d9), sys.Create)
             .Export("read", 0x7cfef557, sys.Read)
             .Export("write", 0x7cfef557, sys.Write)
+            .Export("sprint", 0x4c0624b6, sys.Sprint)
+            .Export("aprint", 0x77442d46, sys.Aprint)
+            .Export("millisec", 0x616977e8, sys.Millisec)
+            .Export("seek", unchecked((int)0xaeccaddb), sys.Seek)
+            .Export("byte2char", 0x3d6094f9, sys.Byte2Char)
+            .Export("char2byte", 0x2ba5ab41, sys.Char2Byte)
+            .Export("pctl", 0x5df27fb, sys.Pctl)
+            .Export("dup", 0x6584767b, sys.Dup)
+            .Export("chdir", unchecked((int)0xc6935858), sys.Chdir)
+            .Export("remove", unchecked((int)0xc6935858), sys.Remove)
+            .Export("tokenize", 0x57338f20, sys.Tokenize)
+            .Export("stat", 0x319328dd, sys.Stat)
+            .Export("fstat", unchecked((int)0xda4499c2), sys.Stat)
+            .Export("bind", 0x66326d91, sys.Namespace)
+            .Export("mount", 0x74c17b3a, sys.Namespace)
+            .Export("export", 0x6fc6dc03, sys.Namespace)
+            .Export("unmount", 0x21e337e3, sys.Namespace)
+            .Export("wstat", 0x56b02096, sys.Namespace)
+            .Export("fwstat", 0x50a6c7e0, sys.Namespace)
+            .Export("stream", unchecked((int)0xb9e8f9ea), sys.Namespace)
+            .Export("fd2path", 0x749c6042, sys.Fd2Path)
+            .Export("utfbytes", 0x1d4a1f4, sys.UtfBytes)
+            .Export("pread", 0x9d8aac6, sys.Pread)
             // close/exit are host extensions: purgatorio-64/module/sys.m has
             // neither; real Limbo reports status with raise "fail:...".
             .Export("close", sys.Close)
@@ -47,13 +70,15 @@ public static class SysNative
     {
         private readonly TextWriter _out;
         private readonly string _root;
+        private readonly Stream _stdin;
         private readonly Dictionary<int, DisFd> _fds = new();
         private int _nextFd = 3;
 
-        public SysState(TextWriter output, string root)
+        public SysState(TextWriter output, string root, Stream stdin)
         {
             _out = output;
             _root = Path.GetFullPath(root);
+            _stdin = stdin;
         }
 
         private string HostPath(string sandboxPath)
@@ -71,7 +96,7 @@ public static class SysNative
             int n = vm.ReadArgWord(frame, 0);
             DisFd fd = n switch
             {
-                0 => vm.Heap.NewFd(0, true, false, stream: Console.OpenStandardInput()),
+                0 => vm.Heap.NewFd(0, true, false, stream: _stdin),
                 1 => vm.Heap.NewFd(1, false, true, writer: _out),
                 2 => vm.Heap.NewFd(2, false, true, writer: _out),
                 _ => vm.Heap.NewFd(n, true, true),
@@ -243,12 +268,14 @@ public static class SysNative
 
         public void Seek(DisVm vm, DisFrame frame)
         {
-            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Stream is null)
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd || (fd.Stream is null && fd.P9 is null))
             {
                 vm.SetReturnBig(frame, -1);
                 return;
             }
             long offset = vm.ReadArgBig(frame, 1);
+            if (fd.P9 is { } p9) { p9.Offset = (ulong)Math.Max(0, offset); vm.SetReturnBig(frame, offset); return; }
+            if (fd.Stream is null) { vm.SetReturnBig(frame, -1); return; }
             int whence = vm.ReadArgWord(frame, 2);
             if (fd.Stream.CanSeek)
                 fd.Stream.Seek(offset, (SeekOrigin)whence);
@@ -274,6 +301,90 @@ public static class SysNative
             if (!string.IsNullOrEmpty(why)) vm.LastError = why;
             int status = why is not null && why.StartsWith("fail:", StringComparison.Ordinal) ? 1 : 0;
             vm.RequestExit(status, why);
+        }
+
+
+        public void Aprint(DisVm vm, DisFrame frame)
+        {
+            string s = Format(vm, frame, vm.ReadArgString(frame, 0) ?? "", 1);
+            var bytes = Encoding.UTF8.GetBytes(s);
+            var t = new DisTypeDescriptor { Id = -1, Size = 1, PointerMap = Array.Empty<byte>(), FileOffset = 0 };
+            var a = vm.Heap.AllocateArray(t, bytes.Length);
+            Array.Copy(bytes, a.Data, bytes.Length);
+            vm.SetReturnHandle(frame, a.Handle);
+        }
+
+        public void Pctl(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
+
+        public void Dup(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd) { vm.SetReturnWord(frame, -1); return; }
+            vm.SetReturnWord(frame, fd.Fd);
+        }
+
+        public void Chdir(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
+        public void Namespace(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
+
+        public void Remove(DisVm vm, DisFrame frame)
+        {
+            string path = vm.ReadArgString(frame, 0) ?? "";
+            if (vm.FindMount(path) is not null) { vm.SetReturnWord(frame, -1); return; }
+            try { File.Delete(HostPath(path)); vm.SetReturnWord(frame, 0); }
+            catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
+        }
+
+        public void Tokenize(DisVm vm, DisFrame frame)
+        {
+            string s = vm.ReadArgString(frame, 0) ?? "";
+            string delims = vm.ReadArgString(frame, 1) ?? " \t\n";
+            var parts = s.Split(delims.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
+            DisList? list = null;
+            for (int i = parts.Length - 1; i >= 0; i--)
+            {
+                var str = vm.Heap.NewString(parts[i]);
+                list = vm.Heap.Cons(DisValue.FromString(str), list);
+            }
+            vm.SetReturnTwoHandles(frame, 0, list?.Handle ?? -1);
+        }
+
+        public void Stat(DisVm vm, DisFrame frame) => vm.SetReturnHandle(frame, -1);
+
+
+        public void Fd2Path(DisVm vm, DisFrame frame)
+        {
+            int fd = vm.ReadArgRef(frame, 0) is DisFd d ? d.Fd : -1;
+            vm.SetReturnHandle(frame, vm.Heap.NewString($"/fd/{fd}").Handle);
+        }
+
+        public void UtfBytes(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisArray a) { vm.SetReturnWord(frame, -1); return; }
+            int n = vm.ReadArgWord(frame, 1);
+            if (n < 0 || n > a.Length) n = a.Length;
+            int i = 0;
+            while (i < n)
+            {
+                byte b = a.Data[i];
+                int len = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
+                if (len == 0 || i + len > n) break;
+                i += len;
+            }
+            vm.SetReturnWord(frame, i);
+        }
+
+        public void Pread(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Stream is null ||
+                vm.ReadArgRef(frame, 1) is not DisArray a)
+            { vm.SetReturnWord(frame, -1); return; }
+            int n = vm.ReadArgWord(frame, 2);
+            long off = vm.ReadArgBig(frame, 3);
+            if (n < 0 || n > a.Length) n = a.Length;
+            long save = fd.Stream.CanSeek ? fd.Stream.Position : 0;
+            if (fd.Stream.CanSeek) fd.Stream.Position = off;
+            int got = fd.Stream.Read(a.Data, 0, n);
+            if (fd.Stream.CanSeek) fd.Stream.Position = save;
+            vm.SetReturnWord(frame, got);
         }
 
         public void Werrstr(DisVm vm, DisFrame frame)

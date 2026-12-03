@@ -507,6 +507,14 @@ public sealed class DisVm
     /// <summary>Write a native function's pointer result through its return address.</summary>
     public void SetReturnHandle(DisFrame frame, int handle) => Layout.WriteHandle(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, handle);
 
+    /// <summary>Write two native handles (tuple result) through the return address.</summary>
+    public void SetReturnTwoHandles(DisFrame frame, int first, int second)
+    {
+        var a = ReturnAddress(frame);
+        Layout.WriteHandle(a.Buffer!, a.Offset, first);
+        Layout.WriteHandle(a.Buffer!, a.Offset + Layout.WordBytes, second);
+    }
+
     /// <summary>Write a native Draw Point (two WORDs) through its return address.</summary>
     public void SetReturnPoint(DisFrame frame, int x, int y)
     {

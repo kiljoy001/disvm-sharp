@@ -538,3 +538,60 @@ of the source and default to
 v1 gaps: no `Rstat`/`Rreaddir`/`Tremove`/`Twstat`, no 9P2000.L extensions or
 auth, one attached root per mount, and `Sys->close` clunks the 9P fid only for
 explicitly closed fds.
+
+## 16. Direction and compatibility sweep
+
+**Project direction (Scott mandate):** DisVM ports as much of purgatorio as
+possible *without an entire OS underneath the VM*. The .NET host already
+provides what Inferno's kernel provided — GC/heap, threads/tasks, file and
+network access. DisVM implements only the Dis-level contract real programs
+call; it does not build an Inferno kernel. The Dis-level cooperative
+scheduler/channels remain because they are observable Dis semantics; blocking
+9P I/O uses .NET tasks to park a Prog without a thread per Prog. Host file I/O
+is SysNative; host network is future Sys/9P work.
+
+**Sweep harness:** `CompatibilitySweepTests` loads and runs every top-level
+`.dis` copied from `purgatorio/dis` (205) and `purgatorio-64/dis` (179) in the
+matching word mode, with SysNative (`stdin` = empty stream), DrawNative (bound
+subset), a temp sandbox and a 50,000-instruction budget. Results are written
+to `sweep-results.tsv` in the test output.
+
+Current sweep (384 modules):
+
+| Category | Count |
+|---|---:|
+| clean exit | 22 |
+| exit-nonzero | 18 |
+| missing import (typed fault names function) | 91 |
+| missing native module | 25 |
+| I/O fault after linking (host paths absent) | 207 |
+| other fault | 18 |
+| instruction-budget / deadlock | 3 |
+
+Top missing imports: `pipe` 36, `dirread` 19, `file2chan` 12, `announce` 6,
+`readn` 4, `Point.add` 4, `werrstr` 2, `Screen.allocate` 2, `pwrite` 2,
+`fauth` 2, `dial` 2.
+
+Clean modules: `B`, `bit2gif`, `canary`, `cat`, `cd`, `echo`, `gif2bit`,
+`hello`, `mkdir`, `ms`, `pctltest`, `uuencode`, `whoami` (32-bit) and `B`,
+`bit2gif`, `cat`, `cd`, `echo`, `gif2bit`, `mkdir`, `uuencode`, `whoami`
+(64-bit).
+
+Missing native modules: `$Keyring` 10, `$Mono` 6, `$Crypt` 3, `$Tk` 2,
+`$Math` 2, `$IPints` 2. Other faults are named in `sweep-results.tsv` and are
+mostly unimplemented opcodes (`ISLICEA`, `ICASE`, `ICVTWC`), non-command
+modules without an entry frame, or nil-list handling.
+
+**What the sweep prompted us to add** (frequency order): `sprint` 65,
+`pctl` 28, `fstat` 26 (nil result), `bind` 26 (namespace no-op), `dup` 20,
+`mount` 16 (no-op), `dirread` still missing, `chdir` 12 (no-op), `tokenize`
+10, `stat` 8 (nil), `seek` 8, `millisec` 7, `aprint` 8, `remove` 4,
+`byte2char`/`char2byte`, `export`/`unmount`/`wstat`/`fwstat`/`stream`
+(namespace no-ops), `fd2path`, `utfbytes`, `pread`. These lifted clean exits
+from 12 to 22; further gains now need `pipe`/`dirread`/file2chan and the
+missing native modules rather than cheap Sys stubs, so the sweep stopped.
+
+Host substitutions are deliberate: .NET GC backs host allocations while
+`DisHeap` keeps Dis pointer-map tracing; .NET tasks back blocking 9P Tread;
+SysNative/9P replace kernel device/namespace machinery. Namespace calls in
+the sweep are no-ops rather than a reimplemented namespace.
