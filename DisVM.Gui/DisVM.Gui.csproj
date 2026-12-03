@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\DisVM\DisVM.csproj" />
@@ -13,6 +13,22 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PackageId>DisVM.Gui</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Scott J. Guyton</Authors>
+    <Description>Avalonia desktop host and native Draw/Tk subset for DisVM.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/kiljoy001/disvm-sharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>dis;inferno;limbo;virtual-machine;avalonia;draw</PackageTags>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
+
+
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" Link="README.md" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
+  </ItemGroup>
 
 </Project>

@@ -4,6 +4,16 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <PackageId>DisVM.Blazor</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Scott J. Guyton</Authors>
+    <Description>Blazor canvas display host for the DisVM Draw surface.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/kiljoy001/disvm-sharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>dis;inferno;limbo;virtual-machine;blazor;draw</PackageTags>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
 
 
@@ -17,6 +27,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DisVM\DisVM.csproj" />
+  </ItemGroup>
+
+
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" Link="README.md" />
+    <None Include="..\LICENSE" Pack="true" PackagePath="\" Link="LICENSE" />
   </ItemGroup>
 
 </Project>
