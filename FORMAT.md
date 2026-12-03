@@ -486,5 +486,16 @@ length and pointer/key mapping; the real `drawtest.dis` runs against the
 component's memory display end-to-end (the JS paint call itself is the only
 untested seam).
 
-Web Tk is **not** included: Tk widgets are Avalonia controls in slice (i); a
-web Tk surface would be a separate mapping to Blazor components (future work).
+Web Tk is **not** included in this step, and the decided direction is not a
+mapping of Tk widgets to Blazor components. Following the web-Tk precedent,
+the future web Tk for DisVM renders its own widget tree: a Tk command
+interpreter and widget layout/rasterizer over the Draw primitives, presented
+through the same `DisVM.Blazor` canvas (`DisDisplay`) and fed by the same
+`DrawInputEvent` back-channel. The browser supplies only the canvas and DOM
+events, exactly as `DisDisplay` already does. The Avalonia Tk host (slice i)
+remains the desktop surface with native controls and its expected look; the
+web Tk is a second rendering backend sharing the `tk.m` command surface,
+widget paths and event-string format with it. The tklib usage patterns probed
+in slice (i) (stopwatch widget tree, `send chan value` events) are the
+compatibility bar. This is recorded as direction only; no web Tk code is
+started.

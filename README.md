@@ -121,8 +121,11 @@ disposal closes the host). Embed with:
 ```
 
 It depends only on core DisVM + ASP.NET Components; Avalonia and DisVM.Gui are
-not referenced. Web Tk is future work (slice i Tk maps to Avalonia controls,
-not Blazor components). See `FORMAT.md` §14 for frame-cost notes.
+not referenced. Web Tk is future work, and the decided direction is Tk
+rendering its own widgets over Draw onto this canvas (command interpreter +
+widget raster + `DrawInputEvent` back-channel), not mapping Tk widgets to
+Blazor components. The Avalonia Tk backend stays native-control based. See
+`FORMAT.md` §14 for the direction and frame-cost notes.
 
 ## Deliberate v1 gaps
 
