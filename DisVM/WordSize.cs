@@ -27,6 +27,13 @@ public class DisRuntimeException : Exception
     public DisRuntimeException(string message) : base(message) { }
 }
 
+/// <summary>An unhandled Dis <c>raise</c>; Value is the Limbo string.</summary>
+public sealed class DisRaiseException : DisRuntimeException
+{
+    public DisRaiseException(string value) : base(value) => Value = value;
+    public string Value { get; }
+}
+
 /// <summary>
 /// A fault in the instruction stream. Carries the instruction index and
 /// opcode byte so a host can report exactly where execution stopped.

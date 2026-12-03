@@ -236,6 +236,9 @@ public sealed class TestModuleBuilder
 
     public void Jmp(int target) => Emit(Opcode.IJMP, Add(AXNON, 3 /*AXXX*/, AIMM), target);
 
+    public void Raise(int stringOffset)
+        => Emit(Opcode.IRAISE, Add(AXNON, AFP, 3 /*AXXX*/), stringOffset);
+
     public byte[] Build(int entryPc, int entryType, int dataSize = 0)
     {
         var image = new List<byte>();

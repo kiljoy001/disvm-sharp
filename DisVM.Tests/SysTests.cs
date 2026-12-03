@@ -57,6 +57,73 @@ public class SysTests
     }
 
     [Fact]
+    public void Unhandled_fail_raise_sets_host_exit_status()
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        int data = b.AddType(8, 0x80);
+        int entry = b.AddFrameType(1);
+        b.AddDefS("fail:boom", 0);
+        b.MovwMpToFp(0, b.LocalOffset(0));
+        b.Raise(b.LocalOffset(0));
+
+        var module = DisModule.Load(b.Build(0, entry, dataSize: 8), WordSize.Bits64);
+        var vm = new DisVm(WordSize.Bits64);
+        var result = vm.Run(module);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("fail:boom", result.ExitMessage);
+        Assert.Single(vm.Faults);
+    }
+
+    [Fact]
+    public void Sys_exit_extension_propagates_status_and_message()
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        int w = b.Word;
+        int data = b.AddType(2 * w, 0xc0); // MP0 module name, MP1 status
+        int entry = b.AddFrameType(2);
+        int mod = b.LocalOffset(0), frame = b.LocalOffset(1);
+        b.AddDefS("Sys", 0);
+        b.AddDefS("fail:oops", w);
+        int group = b.AddLinkage("exit");
+
+        b.Iload(0, group, mod);
+        b.Mframe(mod, 0, frame);
+        b.MovwMpToFrameIndirect(w, frame, 8 * w); // native arg 0 = status string
+        b.Mcall(frame, 0, mod);
+        b.Ret();
+
+        var module = DisModule.Load(b.Build(0, entry, dataSize: 2 * w), WordSize.Bits64);
+        var vm = new DisVm(WordSize.Bits64);
+        vm.RegisterNativeModule(SysNative.Create(TextWriter.Null, Path.GetTempPath()));
+        var result = vm.Run(module);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("fail:oops", result.ExitMessage);
+    }
+
+    [Fact]
+    public void Missing_Sys_function_faults_with_its_name()
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        int w = b.Word;
+        int data = b.AddType(w, 0x80);
+        int entry = b.AddFrameType(1);
+        b.AddDefS("Sys", 0);
+        int group = b.AddLinkage("nope");
+        b.Iload(0, group, b.LocalOffset(0));
+        b.Ret();
+
+        var module = DisModule.Load(b.Build(0, entry, dataSize: w), WordSize.Bits64);
+        var vm = new DisVm(WordSize.Bits64);
+        vm.RegisterNativeModule(SysNative.Create(TextWriter.Null, Path.GetTempPath()));
+
+        var ex = Assert.Throws<DisRuntimeException>(() => vm.Run(module));
+        Assert.Contains("Sys->nope", ex.Message);
+        Assert.Contains("not implemented in DisVM v1", ex.Message);
+    }
+
+    [Fact]
     public void Native_sys_binds_through_the_real_import_tables()
     {
         // cat's only module import group is Sys; the VM must bind all five

@@ -38,6 +38,7 @@ public sealed class DisVm
     private long _executed;
     private bool _halted;
     private int _exitCode;
+    private string? _exitMessage;
     private DisProcess? _current;
     private DisProcess? _mainProcess;
     private long _clockMs;
@@ -114,6 +115,7 @@ public sealed class DisVm
         _budget = instructionBudget;
         _halted = false;
         _exitCode = 0;
+        _exitMessage = null;
         _clockMs = 0;
 
         var entryType = module.GetType(module.EntryType)
@@ -160,6 +162,20 @@ public sealed class DisVm
                 {
                     Execute(inst);
                 }
+                catch (DisRaiseException ex)
+                {
+                    var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
+                    _faults.Add(fault);
+                    ProgFaulted?.Invoke(this, fault);
+                    if (ReferenceEquals(p, _mainProcess))
+                    {
+                        // Limbo status convention: "fail:" is a failure.
+                        _exitCode = ex.Value.StartsWith("fail:", StringComparison.Ordinal) ? 1 : 0;
+                        _exitMessage = ex.Value;
+                        _halted = true;
+                    }
+                    p.State = ProcessState.Done;
+                }
                 catch (DisRuntimeException ex)
                 {
                     var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
@@ -180,7 +196,7 @@ public sealed class DisVm
         }
 
         var resultFrame = _mainProcess.Frame;
-        return new DisExecutionResult(resultFrame, _exitCode, _executed,
+        return new DisExecutionResult(resultFrame, _exitCode, _exitMessage, _executed,
             _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
     }
 
@@ -444,9 +460,11 @@ public sealed class DisVm
 
     public string LastError { get; set; } = "error";
 
-    public void RequestExit(int code)
+    /// <summary>Stops the VM with the given host exit status/status string.</summary>
+    public void RequestExit(int code, string? message = null)
     {
         _exitCode = code;
+        _exitMessage = message;
         _halted = true;
     }
 
@@ -538,8 +556,12 @@ public sealed class DisVm
             var links = new List<ModuleLink>();
             foreach (var import in ldt.Imports)
             {
-                if (!native.TryGet(import.Name, out var fn))
-                    throw new DisRuntimeException($"link failed {caller.Name}->{import.Name}() not implemented");
+                if (!native.TryGet(import.Name, out var fn, out int sig))
+                    throw new DisRuntimeException(
+                        $"{name}->{import.Name}(): not implemented in DisVM v1");
+                if (sig != 0 && import.Signature != 0 && sig != import.Signature)
+                    throw new DisRuntimeException(
+                        $"link typecheck {name}->{import.Name}(): {sig:x}/{import.Signature:x}");
                 links.Add(new ModuleLink(import.Name, NativeFrameType(), caller, 0, fn));
             }
             instance = new ModuleInstance(caller, _mp, links);
@@ -1186,7 +1208,7 @@ public sealed class DisVm
                 return;
             }
             case Opcode.IRAISE:
-                throw new DisRuntimeException(Str(Source(inst)).ToString());
+                throw new DisRaiseException(Str(Source(inst)).ToString());
 
             // addresses/indices: xec.c:222-276, 39-42
             case Opcode.ILEA: WrP(Destination(inst), EncodeAddress(Source(inst))); return;

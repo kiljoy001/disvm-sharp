@@ -291,13 +291,25 @@ The v1 native Sys subset is `DisVM.SysNative`:
 
 | Function | v1 behaviour |
 |----------|--------------|
-| `fildes` | 0/1/2 map to stdin/stdout/stderr; other numbers are placeholders |
-| `print`, `fprint`, `sprint` | `%s %d %ud %bd %c %r %%`, host `TextWriter` |
+| `fildes` | 0/1/2 map to stdin/stdout/stderr (real Sys function; needed by commands) |
+| `print`, `fprint` | `%s %d %ud %bd %c %r %%`, host `TextWriter` |
 | `sleep` | virtual-time sleep queue (`SleepCurrent`) |
-| `millisec` | virtual clock |
 | `open`, `create` | host files under a sandbox root; `..` escapes rejected |
-| `read`, `readn`, `write` | byte arrays (`DisArray`) |
-| `seek`, `exit`, `werrstr`, `byte2char`, `char2byte` | as named |
+| `read`, `write` | byte arrays (`DisArray`) |
+| `close` | host extension (absent from `module/sys.m`); disposes the FD |
+| `exit` | host extension (absent from `module/sys.m`); status/message |
+
+Signatures for the real functions are transcribed from
+`/home/scott/Repo/purgatorio-64/libinterp/sysmod.h` (`Runtab`, generated from
+`module/sys.m`): fildes `1478f993`, print `ac849033`, fprint `f46486c8`,
+sleep `e67bf126`, open `8f477f99`, create `54db77d9`, read/write `7cfef557`.
+`ILOAD` compares the caller's `DisImport.Signature` with the native export,
+mirroring `link.c linkm`; a mismatch is a typed link fault. Unknown functions
+fault with `Sys->name(): not implemented in DisVM v1`.
+
+Unhandled `raise "fail:..."` stops the initial Prog with `ExitCode=1` and
+`ExitMessage` in `DisExecutionResult`; ordinary return is 0. The optional
+`Sys->exit` extension propagates its string the same way.
 
 Native frame ABI (libinterp/runt.h): `NREG-1` saved words, the return-address
 word at `4*WORD`, then the temps area. The purgatorio 32-bit runtime uses
@@ -310,9 +322,14 @@ receives a `DisList` of UTF-8 `DisString`s; the list is installed at the
 compiler's pointer-parameter slots (slot 8 onward). Directories for file I/O
 are virtualized under the sandbox root.
 
-Capstone evidence: real `cat.dis` (32- and 64-bit trees) reads a sandboxed
-file and reproduces it byte-for-byte; real `echo.dis` (both trees) concatenates
-arguments and writes `"hello world\n"`.
+Capstone evidence: the simplest suitable program is real `echo.dis`, whose
+Sys imports are exactly `fildes`, `fprint`, `write`; run as
+`echo hello world` it must produce `"hello world\n"`. The file-I/O capstone is
+real `cat.dis`, imports `fildes`, `fprint`, `open`, `read`, `write`; it copies
+a sandboxed file byte-for-byte. Both come from `purgatorio-64/dis` and
+`purgatorio/dis` (32-bit) and are tested in their matching word modes. Oracle:
+the independently specified CLI behaviour and input file, not output copied
+from this VM; the host `emu` binary was not used.
 
 ## 10. Out of scope for v1
 

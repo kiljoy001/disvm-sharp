@@ -50,18 +50,25 @@ public sealed class DisProgFaultEventArgs : EventArgs
 /// </summary>
 public sealed class DisExecutionResult
 {
-    internal DisExecutionResult(DisFrame entryFrame, int exitCode, long instructions,
-        byte[] moduleData, IReadOnlyDictionary<int, DisFrame> frames)
+    internal DisExecutionResult(DisFrame entryFrame, int exitCode, string? exitMessage,
+        long instructions, byte[] moduleData, IReadOnlyDictionary<int, DisFrame> frames)
     {
         EntryFrame = entryFrame;
         ExitCode = exitCode;
+        ExitMessage = exitMessage;
         InstructionsExecuted = instructions;
         ModuleData = moduleData;
         Frames = frames;
     }
 
     public DisFrame EntryFrame { get; }
+
+    /// <summary>0 for normal completion, 1 for an unhandled "fail:" raise/exit.</summary>
     public int ExitCode { get; }
+
+    /// <summary>Status string supplied by raise or the optional Sys->exit extension.</summary>
+    public string? ExitMessage { get; }
+
     public long InstructionsExecuted { get; }
 
     /// <summary>Final module data (MP) of the initial process.</summary>

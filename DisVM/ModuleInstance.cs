@@ -43,19 +43,39 @@ public delegate void DisNativeFunction(DisVm vm, DisFrame frame);
 /// <summary>A native module (e.g. the v1 Sys subset) bindable by ILOAD.</summary>
 public sealed class DisNativeModule
 {
-    private readonly Dictionary<string, DisNativeFunction> _functions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Signature, DisNativeFunction Function)> _functions
+        = new(StringComparer.Ordinal);
 
     public DisNativeModule(string name) => Name = name;
 
     public string Name { get; }
-    public IReadOnlyDictionary<string, DisNativeFunction> Functions => _functions;
+    public int FunctionCount => _functions.Count;
 
     /// <summary>Registers one exported function under its Limbo name.</summary>
     public DisNativeModule Export(string name, DisNativeFunction fn)
+        => Export(name, 0, fn);
+
+    /// <summary>
+    /// Registers an export with its 32-bit Limbo signature. A non-zero
+    /// signature is compared with the caller's import (link.c linkm does the
+    /// same name+sig check); 0 means the test-only unchecked form.
+    /// </summary>
+    public DisNativeModule Export(string name, int signature, DisNativeFunction fn)
     {
-        _functions[name] = fn;
+        _functions[name] = (signature, fn);
         return this;
     }
 
-    public bool TryGet(string name, out DisNativeFunction fn) => _functions.TryGetValue(name, out fn!);
+    public bool TryGet(string name, out DisNativeFunction fn, out int signature)
+    {
+        if (_functions.TryGetValue(name, out var entry))
+        {
+            fn = entry.Function;
+            signature = entry.Signature;
+            return true;
+        }
+        fn = null!;
+        signature = 0;
+        return false;
+    }
 }

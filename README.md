@@ -50,16 +50,21 @@ Bind with `SysNative.Create(output, sandboxRoot)`.
 
 | Function | Behaviour |
 |---|---|
-| `fildes` | 0/1/2 map to stdin/stdout/stderr |
-| `print`, `fprint`, `sprint` | `%s %d %ud %bd %c %r %%` to a host `TextWriter` |
+| `fildes` | 0/1/2 map to stdin/stdout/stderr (required by every real command) |
+| `print`, `fprint` | `%s %d %ud %bd %c %r %%` to a host `TextWriter` |
 | `sleep` | virtual-time sleep queue |
-| `millisec` | virtual clock |
 | `open`, `create` | host files under a sandbox root; `..` escapes rejected |
-| `read`, `readn`, `write` | byte arrays (`DisArray`) |
-| `seek`, `exit`, `werrstr`, `byte2char`, `char2byte` | as named |
+| `read`, `write` | byte arrays (`DisArray`) |
+| `close` | host extension (not in `module/sys.m`); disposes the FD |
+| `exit` | host extension (not in `module/sys.m`); sets host status/message |
 
-Any other Sys function requested by a module fails at `ILOAD`/link time with a
-`DisRuntimeException`, never silently.
+Signatures are transcribed from `libinterp/sysmod.h` (generated from
+`module/sys.m`) and checked at link time. Any other Sys function requested by
+a module fails at `ILOAD` with `Sys->name(): not implemented in DisVM v1`,
+never silently.
+
+Unhandled `raise "fail:..."` is surfaced as `ExitCode = 1` and
+`DisExecutionResult.ExitMessage`; a normal return is `ExitCode = 0`.
 
 ## Deliberate v1 gaps
 

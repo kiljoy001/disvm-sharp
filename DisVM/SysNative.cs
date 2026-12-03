@@ -25,22 +25,22 @@ public static class SysNative
     {
         var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory());
         return new DisNativeModule("Sys")
-            .Export("fildes", sys.Fildes)
-            .Export("print", sys.Print)
-            .Export("fprint", sys.Fprint)
-            .Export("sprint", sys.Sprint)
-            .Export("sleep", sys.Sleep)
-            .Export("millisec", sys.Millisec)
-            .Export("open", sys.Open)
-            .Export("create", sys.Create)
-            .Export("read", sys.Read)
-            .Export("readn", sys.Read)
-            .Export("write", sys.Write)
-            .Export("seek", sys.Seek)
-            .Export("exit", sys.Exit)
-            .Export("werrstr", sys.Werrstr)
-            .Export("byte2char", sys.Byte2Char)
-            .Export("char2byte", sys.Char2Byte);
+            // fildes is a real Sys function and is required by every command
+            // that talks to stdin/stdout (echo, cat); see module/sys.m.
+            // Signatures transcribed from libinterp/sysmod.h Runtab, which is
+            // generated from module/sys.m; link.c linkm compares name + sig.
+            .Export("fildes", unchecked((int)0x1478f993), sys.Fildes)
+            .Export("print", unchecked((int)0xac849033), sys.Print)
+            .Export("fprint", unchecked((int)0xf46486c8), sys.Fprint)
+            .Export("sleep", unchecked((int)0xe67bf126), sys.Sleep)
+            .Export("open", unchecked((int)0x8f477f99), sys.Open)
+            .Export("create", unchecked((int)0x54db77d9), sys.Create)
+            .Export("read", 0x7cfef557, sys.Read)
+            .Export("write", 0x7cfef557, sys.Write)
+            // close/exit are host extensions: purgatorio-64/module/sys.m has
+            // neither; real Limbo reports status with raise "fail:...".
+            .Export("close", sys.Close)
+            .Export("exit", sys.Exit);
     }
 
     private sealed class SysState
@@ -211,11 +211,24 @@ public static class SysNative
             vm.SetReturnBig(frame, fd.Stream.CanSeek ? fd.Stream.Position : -1);
         }
 
+        public void Close(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+            fd.Stream?.Dispose();
+            _fds.Remove(fd.Fd);
+            vm.SetReturnWord(frame, 0);
+        }
+
         public void Exit(DisVm vm, DisFrame frame)
         {
             string? why = vm.ReadArgString(frame, 0);
             if (!string.IsNullOrEmpty(why)) vm.LastError = why;
-            vm.RequestExit(0);
+            int status = why is not null && why.StartsWith("fail:", StringComparison.Ordinal) ? 1 : 0;
+            vm.RequestExit(status, why);
         }
 
         public void Werrstr(DisVm vm, DisFrame frame)
