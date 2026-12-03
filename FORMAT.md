@@ -461,3 +461,30 @@ compiled with local limbo. Trimmed: Tkclient/Wmlib/Titlebar window chrome,
 Daytime and the timer loop. Button invoke on `.f.b1` delivers `start` to the
 `cmd` channel; label configure state is observable; unknown widget returns a
 Tk-style error string rather than crashing the VM.
+
+## 14. Blazor web surface (DisVM.Blazor)
+
+`DisVM.Blazor.DisDisplay` (component `DisDisplay`) is the third `IDisplayHost`
+surface. It owns a `<canvas>` and forwards DOM pointer/keyboard events as the
+same `DrawInputEvent` records as Avalonia (buttons 1/2/4, window coordinates,
+tabindex focus on pointer-down, disposal = host close). It does **not** depend
+on Avalonia or DisVM.Gui; it references only core DisVM + ASP.NET Components.
+
+Paint mechanism: core `DisImage` canonical 0xAARRGGBB is converted to a
+row-major RGBA `byte[]` and passed to `window.disvm.present(canvas, bytes, w,
+h)`, which wraps it in `Uint8ClampedArray` and `ImageData` and calls
+`putImageData`. No base64. Cost: the byte[] is marshalled per present,
+4 bytes/pixel (1.2 MB at 640x480); present at application frame rate, not per
+VM instruction. A future optimization is a shared-memory/Uint8ClampedArray
+path.
+
+Embedding: `<DisDisplay Width="640" Height="480" OnInput="OnDrawInput" />`;
+the app creates `DrawNative.Create(vm, componentRef)` after render. Component
+parameters: `Width`, `Height`, `OnInput` (`EventCallback<DrawInputEvent>`).
+Tests use bUnit + fake JSInterop to assert the paint call dimensions/byte
+length and pointer/key mapping; the real `drawtest.dis` runs against the
+component's memory display end-to-end (the JS paint call itself is the only
+untested seam).
+
+Web Tk is **not** included: Tk widgets are Avalonia controls in slice (i); a
+web Tk surface would be a separate mapping to Blazor components (future work).

@@ -108,6 +108,22 @@ controls; tests use `FakeTkHost` (no Avalonia headless platform package).
 Canvas is a Draw image surface; canvas items are not implemented. See
 `FORMAT.md` §13 for the command/widget coverage table and named gaps.
 
+## Blazor web surface
+
+`DisVM.Blazor` is a Razor class library with a `DisDisplay` component that
+implements `IDisplayHost`. It paints the core memory display to a `<canvas>`
+via `window.disvm.present` (`Uint8ClampedArray` + `ImageData`, no base64) and
+maps DOM pointer/key events to `DrawInputEvent` (buttons 1/2/4, tabindex focus,
+disposal closes the host). Embed with:
+
+```razor
+<DisDisplay Width="640" Height="480" OnInput="OnDrawInput" />
+```
+
+It depends only on core DisVM + ASP.NET Components; Avalonia and DisVM.Gui are
+not referenced. Web Tk is future work (slice i Tk maps to Avalonia controls,
+not Blazor components). See `FORMAT.md` §14 for frame-cost notes.
+
 ## Deliberate v1 gaps
 
 | Area | Status |

@@ -1,4 +1,6 @@
 <Solution>
+  <Project Path="DisVM.Blazor.Tests/DisVM.Blazor.Tests.csproj" />
+  <Project Path="DisVM.Blazor/DisVM.Blazor.csproj" />
   <Project Path="DisVM.Gui/DisVM.Gui.csproj" />
   <Project Path="DisVM.Tests/DisVM.Tests.csproj" />
   <Project Path="DisVM/DisVM.csproj" />
