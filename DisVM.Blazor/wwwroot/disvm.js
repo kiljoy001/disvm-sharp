@@ -1,7 +1,7 @@
-// DisVM Blazor surface: byte[] -> Uint8ClampedArray -> ImageData -> canvas.
-// No base64. The byte[] is marshalled by Blazor per present call (~4 bytes per
-// pixel: 1.2 MB for 640x480), so present at application frame rate, not
-// per VM instruction.
+// DisVM Blazor surface: int[] RGBA bytes -> Uint8ClampedArray -> ImageData.
+// No base64. Blazor marshals int[] as a JSON number array (larger than a
+// binary byte[] path; 4 numbers per pixel), so present at application frame
+// rate, not per VM instruction. Values are 0..255.
 window.disvm = {
   present: function (canvas, bytes, width, height) {
     const ctx = canvas.getContext('2d');

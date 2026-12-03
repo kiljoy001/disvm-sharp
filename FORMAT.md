@@ -471,12 +471,14 @@ tabindex focus on pointer-down, disposal = host close). It does **not** depend
 on Avalonia or DisVM.Gui; it references only core DisVM + ASP.NET Components.
 
 Paint mechanism: core `DisImage` canonical 0xAARRGGBB is converted to a
-row-major RGBA `byte[]` and passed to `window.disvm.present(canvas, bytes, w,
-h)`, which wraps it in `Uint8ClampedArray` and `ImageData` and calls
-`putImageData`. No base64. Cost: the byte[] is marshalled per present,
-4 bytes/pixel (1.2 MB at 640x480); present at application frame rate, not per
-VM instruction. A future optimization is a shared-memory/Uint8ClampedArray
-path.
+row-major RGBA `int[]` (values 0..255) and passed to
+`window.disvm.present(canvas, payload, w, h)`, which wraps it in
+`Uint8ClampedArray` and `ImageData` and calls `putImageData`. No base64.
+`int[]` is the established browser-interop contract: Blazor marshals it as a
+JSON number array, while a `byte[]` path would need its own encoding. Cost:
+the payload is marshalled per present (four JSON numbers per pixel, larger
+than a binary buffer); present at application frame rate, not per VM
+instruction. A future optimization is a shared-memory/Uint8ClampedArray path.
 
 Embedding: `<DisDisplay Width="640" Height="480" OnInput="OnDrawInput" />`;
 the app creates `DrawNative.Create(vm, componentRef)` after render. Component

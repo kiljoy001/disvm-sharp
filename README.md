@@ -112,7 +112,8 @@ Canvas is a Draw image surface; canvas items are not implemented. See
 
 `DisVM.Blazor` is a Razor class library with a `DisDisplay` component that
 implements `IDisplayHost`. It paints the core memory display to a `<canvas>`
-via `window.disvm.present` (`Uint8ClampedArray` + `ImageData`, no base64) and
+via `window.disvm.present` (an `int[]` RGBA payload -> `Uint8ClampedArray` +
+`ImageData`, no base64) and
 maps DOM pointer/key events to `DrawInputEvent` (buttons 1/2/4, tabindex focus,
 disposal closes the host). Embed with:
 

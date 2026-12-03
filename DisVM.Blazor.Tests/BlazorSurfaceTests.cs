@@ -12,7 +12,7 @@ public class BlazorSurfaceTests
     private static string FixtureRoot => Path.Combine(AppContext.BaseDirectory, "fixtures");
 
     [Fact]
-    public void Present_calls_js_with_rgba_bytes_and_dimensions()
+    public void Present_calls_js_with_rgba_payload_and_dimensions()
     {
         using var ctx = new BunitContext();
         ctx.JSInterop.Mode = JSRuntimeMode.Loose;
@@ -32,10 +32,14 @@ public class BlazorSurfaceTests
         var inv = ctx.JSInterop.Invocations.First(i => i.Identifier == "disvm.present");
         Assert.Equal(4, (int)inv.Arguments[2]!);
         Assert.Equal(2, (int)inv.Arguments[3]!);
-        var bytes = Assert.IsType<byte[]>(inv.Arguments[1]);
-        Assert.Equal(32, bytes.Length);
-        Assert.Equal(new byte[] { 0xff, 0, 0, 0xff }, bytes[..4]);
-        Assert.Equal(new byte[] { 0, 0, 0xff, 0xff }, bytes[^4..]);
+        // The component deliberately sends an int[] payload (commit 634882a):
+        // Blazor JS interop marshals it as a JSON number array and disvm.js
+        // hands it straight to Uint8ClampedArray, which is the path verified
+        // end-to-end in the browser. Values are RGBA bytes in 0..255.
+        var payload = Assert.IsType<int[]>(inv.Arguments[1]);
+        Assert.Equal(32, payload.Length);
+        Assert.Equal(new[] { 255, 0, 0, 255 }, payload[..4]);
+        Assert.Equal(new[] { 0, 0, 255, 255 }, payload[^4..]);
     }
 
     [Fact]

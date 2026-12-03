@@ -38,7 +38,7 @@
     public void Present(DisVM.Draw.DisDisplay display)
     {
         if (display.Image is null) return;
-        _pending = ToRgbaBytes(display.Image);
+        _pending = ToRgbaPayload(display.Image);
         _ = InvokeAsync(StateHasChanged);
     }
 
@@ -97,18 +97,20 @@
         _ => 0,
     };
 
-    private static int[] ToRgbaBytes(DisImage image)
+    // Blazor JS interop path: int[] of RGBA bytes (0..255) -> JSON number array ->
+    // Uint8ClampedArray in disvm.js. Kept as int[] for the verified browser path.
+    private static int[] ToRgbaPayload(DisImage image)
     {
         var src = image.ToRgbaArray();
-        var bytes = new int[src.Length * 4];
+        var payload = new int[src.Length * 4];
         for (int i = 0; i < src.Length; i++)
         {
             uint c = src[i];
-            bytes[i * 4 + 0] = (int)((c >> 16) & 0xff);
-            bytes[i * 4 + 1] = (int)((c >> 8) & 0xff);
-            bytes[i * 4 + 2] = (int)(c & 0xff);
-            bytes[i * 4 + 3] = (int)((c >> 24) & 0xff);
+            payload[i * 4 + 0] = (int)((c >> 16) & 0xff);
+            payload[i * 4 + 1] = (int)((c >> 8) & 0xff);
+            payload[i * 4 + 2] = (int)(c & 0xff);
+            payload[i * 4 + 3] = (int)((c >> 24) & 0xff);
         }
-        return bytes;
+        return payload;
     }
 }
