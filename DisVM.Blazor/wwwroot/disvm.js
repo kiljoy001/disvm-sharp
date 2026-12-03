@@ -9,6 +9,12 @@ window.disvm = {
     const img = new ImageData(data, width, height);
     ctx.putImageData(img, 0, 0);
   },
+  presentCurrent: function (bytes, width, height) {
+    const canvas = document.querySelector('.disvm-display');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
+  },
   focus: function (canvas) { canvas.focus(); },
   close: function (canvas) { /* nothing to release; component disposal owns state */ }
 };
