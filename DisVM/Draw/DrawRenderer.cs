@@ -14,7 +14,8 @@ public static class DrawRenderer
         for (int y = clip.Min.Y; y < clip.Max.Y; y++)
         {
             int sy = p.Y + (y - r.Min.Y);
-            if (src.Repl == 0 && (sy < src.R.Min.Y || sy >= src.R.Max.Y)) continue;
+            if (src.Repl != 0) sy = src.R.Min.Y + Mod(sy - src.R.Min.Y, src.Height);
+            if (sy < src.R.Min.Y || sy >= src.R.Max.Y) continue;
             for (int x = clip.Min.X; x < clip.Max.X; x++)
             {
                 int sx = p.X + (x - r.Min.X);

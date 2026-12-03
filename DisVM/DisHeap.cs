@@ -67,6 +67,9 @@ public sealed class DisHeap
     public DisList Cons(DisValue head, DisList? tail = null, DisTypeDescriptor? elementType = null)
         => Add(new DisList(head, tail, elementType), Layout.WordBytes * 2);
 
+    public DisOpaque NewOpaque(object value, int dataSize = 0)
+        => Add(new DisOpaque(value, dataSize > 0 ? new byte[dataSize] : null), dataSize);
+
     public DisModuleRef NewModuleRef(string name, ModuleInstance? instance = null)
     {
         ArgumentNullException.ThrowIfNull(name);

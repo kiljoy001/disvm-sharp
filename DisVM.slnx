@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="DisVM.Gui/DisVM.Gui.csproj" />
   <Project Path="DisVM.Tests/DisVM.Tests.csproj" />
   <Project Path="DisVM/DisVM.csproj" />
 </Solution>

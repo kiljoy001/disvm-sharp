@@ -75,6 +75,30 @@ line/ellipse/polygon/border/text. Tests assert exact pixels, clipping,
 compositing, font metrics and glyph masks. The Avalonia host is a later,
 separate package; core stays UI-free.
 
+## Embedding Draw with Avalonia
+
+Core never references Avalonia. The GUI host lives in `DisVM.Gui`:
+
+```csharp
+using DisVM;
+using DisVM.Draw;
+using DisVM.Gui;
+
+var vm = new DisVm(WordSize.Bits64);
+vm.RegisterNativeModule(SysNative.Create(Console.Out, "/tmp/sandbox"));
+var draw = DrawNative.Create(vm, new AvaloniaDisplayHost());
+draw.Width = 640;
+draw.Height = 480;
+draw.FontPath = "/fonts/misc/ascii.6x10.font";
+vm.RegisterNativeModule(draw.Module);
+var module = DisModule.Load("drawtest.dis", WordSize.Bits64);
+var result = vm.Run(module);
+```
+
+The same `DrawNative` host is driven headlessly by
+`DrawNativeTests.Real_drawtest_program_renders_exact_pixels_headless`
+(`HeadlessDisplayHost`), which is the executable form of this example.
+
 ## Deliberate v1 gaps
 
 | Area | Status |

@@ -470,6 +470,14 @@ public sealed class DisVm
     /// <summary>Write a native function's pointer result through its return address.</summary>
     public void SetReturnHandle(DisFrame frame, int handle) => Layout.WriteHandle(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, handle);
 
+    /// <summary>Write a native Draw Point (two WORDs) through its return address.</summary>
+    public void SetReturnPoint(DisFrame frame, int x, int y)
+    {
+        var a = ReturnAddress(frame);
+        Layout.WriteWord(a.Buffer!, a.Offset, x);
+        Layout.WriteWord(a.Buffer!, a.Offset + Layout.WordBytes, y);
+    }
+
     /// <summary>Write a native function's big result through its return address.</summary>
     public void SetReturnBig(DisFrame frame, long value) => Layout.WriteBig(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
 
@@ -881,13 +889,15 @@ public sealed class DisVm
             return new Addr(encoded.Buffer!, encoded.Offset + displacement);
         if (_frames.TryGetValue(handle, out var frame))
             return new Addr(frame.Data, displacement);
+        if (Heap.Resolve(handle) is DisOpaque opaque && opaque.Data.Length > 0)
+            return new Addr(opaque.Data, displacement);
         var obj = Heap.Resolve(handle)
             ?? throw new DisRuntimeException($"stale heap handle {handle}");
         return obj switch
         {
             DisArray a => new Addr(a.Data, displacement),
             DisAdt d => new Addr(d.Data, displacement),
-            _ => throw new DisRuntimeException("indirect addressing requires array/adt"),
+            _ => throw new DisRuntimeException($"indirect addressing requires array/adt (got {obj.GetType().Name} at pc {_pc - 1})"),
         };
     }
 

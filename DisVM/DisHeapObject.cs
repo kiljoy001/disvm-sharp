@@ -69,6 +69,20 @@ public sealed class DisAdt : DisHeapObject
     public byte[] Data { get; }
 }
 
+/// <summary>Opaque native handle (Draw Display/Image/Font, future Tk widgets).</summary>
+public sealed class DisOpaque : DisHeapObject
+{
+    internal DisOpaque(object value, byte[]? data = null)
+    {
+        Value = value;
+        Data = data ?? Array.Empty<byte>();
+    }
+
+    public object Value { get; }
+    /// <summary>Field storage for native objects whose Limbo ADT fields are read.</summary>
+    public byte[] Data { get; }
+}
+
 /// <summary>A module reference (Dis Modlink) bound to a loaded module.</summary>
 public sealed class DisModuleRef : DisHeapObject
 {

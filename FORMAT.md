@@ -394,3 +394,40 @@ Deliberate v1 gaps:
   and image name/export/top/bottom/flush are not wired.
 * Draw is not yet exposed as a Dis native module; slice (h) adds the host
   presentation and event plumbing.
+
+## 12. Draw native module and Avalonia host (slice h)
+
+`DrawNative` binds the native `"Draw"` module through the same ILOAD name+
+signature path as Sys. Limbo-visible Display/Image/Font values are opaque heap
+handles; the test program only passes them back to Draw methods, so no field
+layout is assumed. Display's standard field block (`image/white/black/opaque/
+transparent`) is populated for programs that read `display.white` etc.
+
+Bound (signatures from `libinterp/drawmod.h`):
+
+| Function | Behaviour |
+|---|---|
+| `Display.allocate` | headless memory display, host `Open` |
+| `Display.color` | 1x1 replicated RGBA color image |
+| `Display.newimage` | typed memory image |
+| `Image.draw` | clip + source-over/matte onto memory image |
+| `Image.fillellipse` | filled ellipse from source color |
+| `Image.text` | font glyphs onto image, returns Point |
+| `Image.flush` | host `Present`, records last image |
+| `Font.open` | loads `.font` + subfont via FontLoader |
+
+Everything else exported by Draw faults at link with
+`Draw-><name>(): not implemented in DisVM v1` (arc, drawop, gendraw, line,
+poly, border, font.build, screen/window ops, image files, ...).
+
+`IDisplayHost` is the core UI-free presentation contract; `HeadlessDisplayHost`
+is the null host. `DisVM.Gui/AvaloniaDisplayHost` uses a `WriteableBitmap`
+(BGRA8888) and maps pointer buttons to Draw bits 1/2/4 and window coordinates;
+all window/bitmap calls are posted to the Avalonia UI thread, never run on the
+VM scheduler. Window close emits `DrawCloseEvent`. A Prog fault is reported by
+the normal VM fault surface and does not destroy the host window.
+
+v1 gap: host events are queued in `DrawNative.InputEvents`; the Draw
+Wmcontext channel (`ptr`/`kbd`/`ctl`) is not yet exposed to Limbo. That is the
+remaining piece for real interactive Draw programs and is deferred with the Tk
+work.

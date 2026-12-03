@@ -96,6 +96,18 @@ public class DrawCoreTests
     }
 
     [Fact]
+    public void Replicated_color_source_fills_vertically()
+    {
+        var heap = new DisHeap(WordSize.Bits64);
+        var d = heap.NewDisplay(64, 48);
+        var dst = d.NewImage(DRect.Rect(0, 0, 64, 48), DrawChans.RGBA32, 0, unchecked((int)0xffffffff));
+        var src = d.Color(unchecked((int)0xff0000ff));
+        DrawRenderer.Draw(dst, dst.R, src, d.White, new DPoint(0, 0));
+        Assert.Equal(0xffff0000u, dst.GetRgba(0, 0));
+        Assert.Equal(0xffff0000u, dst.GetRgba(63, 47));
+    }
+
+    [Fact]
     public void Lines_ellipses_polygons_and_borders_are_pixel_exact()
     {
         var heap = new DisHeap(WordSize.Bits64);

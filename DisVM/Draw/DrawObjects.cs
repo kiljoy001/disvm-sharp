@@ -47,6 +47,8 @@ public sealed class DisImage : DisHeapObject
         Pixels[iy * Width + ix] = argb;
     }
 
+    public uint[] ToRgbaArray() => (uint[])Pixels.Clone();
+
     public uint GetPixel(DPoint p) => GetRgba(p.X, p.Y);
     public void SetPixel(DPoint p, uint argb) => SetRgba(p.X, p.Y, argb);
 
@@ -82,10 +84,10 @@ public sealed class DisDisplay : DisHeapObject
         Heap = heap;
         Rect = r;
         Image = heap.NewImage(this, r, DrawChans.RGBA32, 0, unchecked((int)0x000000ff));
-        White = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 0, unchecked((int)0xffffffff));
-        Black = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 0, unchecked((int)0x000000ff));
-        Opaque = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 0, unchecked((int)0xffffffff));
-        Transparent = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 0, 0);
+        White = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 1, unchecked((int)0xffffffff));
+        Black = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 1, unchecked((int)0x000000ff));
+        Opaque = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 1, unchecked((int)0xffffffff));
+        Transparent = heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 1, 0);
     }
 
     public DisHeap Heap { get; }
@@ -99,7 +101,8 @@ public sealed class DisDisplay : DisHeapObject
     public DisImage NewImage(DRect r, DrawChans chans, int repl, int color)
         => Heap.NewImage(this, r, chans, repl, color);
 
-    public DisImage Color(int color) => Heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 0, color);
+    public DisImage Color(int color)
+        => Heap.NewImage(this, DRect.Rect(0, 0, 1, 1), DrawChans.RGBA32, 1, color);
 
     public DisImage Rgb(int r, int g, int b)
         => Color(unchecked((int)((uint)(r & 0xff) << 24 | (uint)(g & 0xff) << 16 | (uint)(b & 0xff) << 8 | 0xff)));
