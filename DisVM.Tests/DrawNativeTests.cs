@@ -39,6 +39,37 @@ public class DrawNativeTests
     }
 
     [Fact]
+    public void Real_drawtest_32bit_program_renders_exact_pixels_headless()
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(WordSize.Bits32, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        var host = new HeadlessDisplayHost();
+        var configured = DrawNative.Create(vm, host);
+        configured.Width = 64;
+        configured.Height = 48;
+        configured.FontPath = Path.Combine(FixtureRoot, "fonts", "ascii.6x10.font");
+        vm.RegisterNativeModule(configured.Module);
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "draw", "drawtest32.dis"), WordSize.Bits32);
+        var result = vm.Run(module, 100_000);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(configured.PresentCount > 0);
+        Assert.NotNull(configured.LastPresented);
+        var img = configured.LastPresented!;
+        Assert.Equal(0xffff0000u, img.GetRgba(0, 0));      // red background
+        Assert.Equal(0xff0000ffu, img.GetRgba(32, 24));    // blue filled ellipse centre
+        Assert.Equal(0xffff0000u, img.GetRgba(63, 47));    // outside ellipse stays red
+
+        bool sawWhite = false;
+        for (int y = 0; y < 16 && !sawWhite; y++)
+            for (int x = 0; x < 32 && !sawWhite; x++)
+                if (img.GetRgba(x, y) == 0xffffffffu) sawWhite = true;
+        Assert.True(sawWhite, "font text should have drawn white pixels");
+    }
+
+    [Fact]
     public void Host_events_are_queued_in_order()
     {
         var vm = new DisVm(WordSize.Bits64);

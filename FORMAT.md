@@ -392,7 +392,13 @@ Deliberate v1 gaps:
 * CMAP8 palette lookup, RGB15/RGB16 packing, alpha-channel grey formats,
   replicated matte semantics beyond the basic path, arcs/beziers/splines,
   and image name/export/top/bottom/flush are not wired.
-* Draw is not yet exposed as a Dis native module; slice (h) adds the host
+* `drawtest.b` is compiled in both modes; see
+  `DisVM.Tests/fixtures/draw/README.md` for the exact commands
+  (`purgatorio-64/Linux/amd64/bin/limbo` and
+  `purgatorio/Linux/386/bin/limbo`, both with the matching `module` include
+  path). `drawtest32.dis` (628 bytes) is the 32-bit image; it runs in
+  `WordSize.Bits32` with the same exact-pixel assertions as the 64-bit image.
+* Draw is not exposed as a native module here; slice (h) adds the host
   presentation and event plumbing.
 
 ## 12. Draw native module and Avalonia host (slice h)
