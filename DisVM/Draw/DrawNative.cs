@@ -25,6 +25,8 @@ public sealed class DrawNative
     public int Width { get; set; } = 640;
     public int Height { get; set; } = 480;
     public string FontPath { get; set; } = DefaultFontPath;
+    public string? FontText { get; set; }
+    public Func<string, byte[]?>? FontBytes { get; set; }
     public DisDisplay? Display { get; private set; }
     public int PresentCount { get; private set; }
     public DisImage? LastPresented { get; private set; }
@@ -167,7 +169,9 @@ public sealed class DrawNative
         var d = Disp(f, 0);
         string name = _vm.ReadArgString(f, 1) ?? DefaultFontPath;
         string path = name == "*default*" ? FontPath : name;
-        var font = FontLoader.Open(d, path);
+        var font = FontText is not null && FontBytes is not null
+            ? FontLoader.Open(d, path, FontText, FontBytes)
+            : FontLoader.Open(d, path);
         _vm.SetReturnHandle(f, _vm.Heap.NewOpaque(font).Handle);
     }
 }

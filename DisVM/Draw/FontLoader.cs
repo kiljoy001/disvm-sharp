@@ -17,8 +17,15 @@ public static class FontLoader
     private const int NMem = 1024;
 
     public static DisFont Open(DisDisplay display, string fontPath)
+        => Open(display, fontPath, File.ReadAllText(fontPath), File.ReadAllBytes);
+
+    public static DisFont Open(
+        DisDisplay display,
+        string fontPath,
+        string fontText,
+        Func<string, byte[]?> readBytes)
     {
-        var text = File.ReadAllText(fontPath);
+        var text = fontText;
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length < 2) throw new InvalidDataException("bad font file");
         int height = ParseInt(tokens[0]);
@@ -33,16 +40,16 @@ public static class FontLoader
             int max = ParseInt(tokens[i + 1]);
             string subName = tokens[i + 2];
             string subPath = subName.StartsWith('/') ? subName : Path.Combine(dir, subName);
-            if (!File.Exists(subPath)) continue;
-            font.Subfonts.Add(ReadSubfont(display, subPath, min, max));
+            var subData = readBytes(subPath);
+            if (subData is null) continue;
+            font.Subfonts.Add(ReadSubfont(display, subData, Path.GetFileName(subPath), min, max));
         }
         if (font.Subfonts.Count == 0) throw new InvalidDataException($"no readable subfont in {fontPath}");
         return font;
     }
 
-    private static DisSubfont ReadSubfont(DisDisplay display, string path, int min, int max)
+    private static DisSubfont ReadSubfont(DisDisplay display, byte[] data, string name, int min, int max)
     {
-        var data = File.ReadAllBytes(path);
         int pos = 0;
         var image = ReadImage(display, data, ref pos);
         if (pos + 36 > data.Length) throw new InvalidDataException("short subfont header");
@@ -58,7 +65,7 @@ public static class FontLoader
             chars[i] = new FontChar(x, data[pos + 2], data[pos + 3], (sbyte)data[pos + 4], data[pos + 5]);
             pos += 6;
         }
-        return new DisSubfont(min, max, height, ascent, image, chars, Path.GetFileName(path));
+        return new DisSubfont(min, max, height, ascent, image, chars, name);
     }
 
     private static DisImage ReadImage(DisDisplay display, byte[] data, ref int pos)
