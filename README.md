@@ -66,6 +66,15 @@ never silently.
 Unhandled `raise "fail:..."` is surfaced as `ExitCode = 1` and
 `DisExecutionResult.ExitMessage`; a normal return is `ExitCode = 0`.
 
+## Draw core (headless)
+
+`DisVM/Draw` implements the Draw pixel model without Avalonia: `DisDisplay`
+(memory display), `DisImage` pixel buffers, `DrawChans`, `DPoint`/`DRect`,
+`DisFont` from Inferno font files, and a software rasterizer for draw/fill/
+line/ellipse/polygon/border/text. Tests assert exact pixels, clipping,
+compositing, font metrics and glyph masks. The Avalonia host is a later,
+separate package; core stays UI-free.
+
 ## Deliberate v1 gaps
 
 | Area | Status |

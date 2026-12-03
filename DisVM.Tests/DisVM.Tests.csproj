@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <None Include="fixtures/**/*.dis" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="fixtures/**/*.font" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="fixtures/fonts/ascii.6x10" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

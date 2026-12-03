@@ -356,3 +356,41 @@ from this VM; the host `emu` binary was not used.
   `IsSigned`, with the signature bytes skipped.
 * **Modules**: Draw/Tk/security/networking are not provided; an import not
   exported by the native Sys subset fails at link time.
+
+## 11. Draw core (slice g, headless)
+
+`DisVM.Draw` is a UI-free software rasterizer for the Draw interface in
+`/home/scott/Repo/purgatorio-64/module/draw.m` (cross-checked against
+`inferno-os`; the interface is the same). It does not use Avalonia and runs
+headless in the core library.
+
+Implemented:
+
+* `DrawChans` descriptors: GREY1/2/4/8, CMAP8 (declared; no palette map yet),
+  RGB24, RGBA32, ARGB32, XRGB32; `depth` is total bits per pixel and
+  `bytesperline` follows libdraw/bytesperline.c.
+* `DPoint`, `DRect` with canon/clip/intersect/inset/contains/combine.
+* `DisDisplay` (memory display), `DisScreen`, `DisImage` pixel buffers,
+  `DisFont`/`DisSubfont` glyph metrics. All derive from `DisHeapObject` and
+  are traced by the GC; pixel storage is canonical 0xAARRGGBB, while Draw
+  colors enter as 0xRRGGBBAA.
+* Ops: `draw` with clipping and 8-bit source-over (`SoverD`), fill/copy `S`,
+  `Clear`, filled rect, line (Bresenham + radius brush), filled ellipse,
+  ellipse outline, polygon fill/outline, border, text and text extents,
+  read/write pixels for RGB24/RGBA32/grey.
+* Fonts: `.font` text (libdraw/buildfont.c) plus subfont files that are an
+  image followed by n/height/ascent and Fontchar records
+  (libmemdraw/openmemsubfont.c). Compressed image blocks use the
+  libmemdraw/cload.c run-length decoder. Loaded `fonts/misc/ascii.6x10.font`
+  in tests; glyph pixels and advances are asserted exactly.
+
+Deliberate v1 gaps:
+
+* Porter-Duff operators other than SoverD/S/Clear are not implemented; they
+  currently fall back to source-over instead of faulting. This must be
+  narrowed or completed before claiming faithful Draw compositing.
+* CMAP8 palette lookup, RGB15/RGB16 packing, alpha-channel grey formats,
+  replicated matte semantics beyond the basic path, arcs/beziers/splines,
+  and image name/export/top/bottom/flush are not wired.
+* Draw is not yet exposed as a Dis native module; slice (h) adds the host
+  presentation and event plumbing.

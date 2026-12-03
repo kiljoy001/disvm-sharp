@@ -1,3 +1,5 @@
+using DisVM.Draw;
+
 namespace DisVM;
 
 /// <summary>
@@ -177,6 +179,24 @@ public sealed class DisHeap
                 if (l.Head.Reference is not null)
                     yield return l.Head.Reference.Handle;
                 break;
+            case DisImage i when i.Display is not null:
+                yield return i.Display.Handle;
+                break;
+            case DisDisplay d:
+                yield return d.Image.Handle;
+                yield return d.White.Handle;
+                yield return d.Black.Handle;
+                yield return d.Opaque.Handle;
+                yield return d.Transparent.Handle;
+                break;
+            case DisScreen s:
+                yield return s.Display.Handle;
+                yield return s.Image.Handle;
+                yield return s.Fill.Handle;
+                break;
+            case DisFont f when f.Display is not null:
+                yield return f.Display.Handle;
+                break;
             case DisChannel c when c.ElementType is not null:
             {
                 int elemSlots = c.ElementType.Size / Layout.WordBytes;
@@ -252,6 +272,33 @@ public sealed class DisHeap
         BytesAllocated += bytes;
         return obj;
     }
+
+    /// <summary>Create a headless memory Display and its standard colors.</summary>
+    public DisDisplay NewDisplay(int width, int height)
+    {
+        if (width < 0 || height < 0) throw new ArgumentOutOfRangeException(nameof(width));
+        var d = Add(new DisDisplay(this, DRect.Rect(0, 0, width, height)), checked(width * height * 4));
+        return d;
+    }
+
+    /// <summary>Allocate a Draw.Image with a canonical RGBA pixel buffer.</summary>
+    public DisImage NewImage(DisDisplay display, DRect r, DrawChans chans, int repl, int color)
+    {
+        r = r.Canon();
+        int n = checked(r.Dx * r.Dy);
+        var pixels = new uint[n];
+        uint argb = DisImage.ColorToRgba(color);
+        if (chans == DrawChans.Grey1 || chans == DrawChans.Grey2 || chans == DrawChans.Grey4 || chans == DrawChans.Grey8)
+            argb = 0xff000000u | (argb & 0x00ffffffu);
+        Array.Fill(pixels, argb);
+        return Add(new DisImage(display, r, chans, repl, pixels), checked(n * 4));
+    }
+
+    public DisFont NewFont(string name, int height, int ascent, DisDisplay? display)
+        => Add(new DisFont(name, height, ascent, display), 0);
+
+    public DisScreen NewScreen(DisDisplay display, DisImage image)
+        => Add(new DisScreen(display, image), 0);
 
     /// <summary>heapz()/heap(): zero the object, then set pointer slots to H.</summary>
     private void InitPointerSlots(byte[] data, DisTypeDescriptor type, int baseOffset, int count)
