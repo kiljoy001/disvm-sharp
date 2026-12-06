@@ -1716,6 +1716,34 @@ public sealed class DisVm
             case Opcode.ILOAD: LoadModuleRef(inst); return;
             case Opcode.IMFRAME: MakeModuleFrame(inst); return;
             case Opcode.IMCALL: ModuleCall(inst); return;
+            case Opcode.IMNEWZ:
+            {
+                var mr = GetModuleRef(Source(inst));
+                if (mr.Instance is null)
+                    throw new DisRuntimeException("IMNEWZ module is not loaded");
+                int ti = RdW(Middle(inst));
+                var type = mr.Instance.Module.GetType(ti)
+                    ?? throw new DisRuntimeException($"IMNEWZ unknown type {ti}");
+                WrP(Destination(inst), Heap.AllocateAdt(type).Handle);
+                return;
+            }
+            case Opcode.IMSPAWN:
+            {
+                var mr = GetModuleRef(Source(inst));
+                int o = RdW(Middle(inst));
+                if (mr.Instance is null || o < 0 || o >= mr.Instance.Links.Count)
+                    throw new DisRuntimeException("IMSPAWN bad link index");
+                var link = mr.Instance.Links[o];
+                if (link.Native is not null || link.Module is null)
+                    throw new DisRuntimeException("IMSPAWN target is not a Dis function");
+                var frame = AllocateFrame(link.FrameType, link.Module);
+                frame.Instance = mr.Instance;
+                var child = new DisProcess(
+                    _nextPid++, link.Module, mr.Instance.Mp, frame, link.Pc);
+                _processes.Add(child);
+                _ready.Enqueue(child);
+                return;
+            }
 
             // arrays and strings: xec.c slicea/slicela, string.c slicec
             case Opcode.ISLICEA:
