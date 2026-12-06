@@ -770,24 +770,14 @@ public sealed class DisVm
             var s = Heap.NewString(args[i]);
             list = Heap.Cons(DisValue.FromString(s), list);
         }
-        // 32-bit runtimes use temps[12], 64-bit temps[24]; both put the
-        // arguments at 8*WORD. The second argument (args) lands at slot 8.
+        // The entry frame keeps NREG registers, then ctxt and argv.  The
+        // compiler places the first parameter in slot 8 (ttffs reads ctxt at
+        // byte 8*WORD); clobbering it with argv makes `ctxt.display` indirect
+        // through a list.
         if (frame.Data.Length >= 10 * w)
         {
-            Layout.WriteHandle(frame.Data, 7 * w, -1);              // Draw->Context
-            Layout.WriteHandle(frame.Data, 8 * w, list?.Handle ?? -1); // list of string
-        }
-
-        // Parameter slots are compiler-assigned and vary by module; write the
-        // same argv list into every pointer temp from slot 5 onward. Entry code
-        // assigns its own temps before reading them, so this only feeds the
-        // real init(nil, args) parameter.
-        int slots = frame.Type.Size / w;
-        for (int slot = 5; slot < slots; slot++)
-        {
-            int off = slot * w;
-            if (off + w <= frame.Data.Length && Layout.IsPointerSlot(frame.Type, slot))
-                Layout.WriteHandle(frame.Data, off, list?.Handle ?? -1);
+            Layout.WriteHandle(frame.Data, 8 * w, -1);                  // Draw->Context
+            Layout.WriteHandle(frame.Data, 9 * w, list?.Handle ?? -1);  // list of string
         }
     }
 
