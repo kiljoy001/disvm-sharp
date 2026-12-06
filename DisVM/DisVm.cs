@@ -2274,13 +2274,15 @@ public sealed class DisVm
                 int w = Layout.WordBytes;
                 int n = Layout.ReadWord(table.Buffer!, table.Offset);
                 int value = RdW(Source(inst));
-                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 3 * w);
+                // n at offset 0, n entries of (lo, hi, pc), then the default pc.
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + w + n * 3 * w);
                 for (int i = 0; i < n; i++)
                 {
                     int at = table.Offset + w + i * 3 * w;
                     int lo = Layout.ReadWord(table.Buffer!, at);
                     int hi = Layout.ReadWord(table.Buffer!, at + w);
-                    if (value >= lo && value <= hi)
+                    // The compiler stores [lo, hi+1); xec.c tests v >= hi.
+                    if (value >= lo && value < hi)
                     {
                         pc = Layout.ReadWord(table.Buffer!, at + 2 * w);
                         break;
@@ -2295,7 +2297,7 @@ public sealed class DisVm
                 int w = Layout.WordBytes;
                 int n = Layout.ReadWord(table.Buffer!, table.Offset);
                 var value = Str(Source(inst));
-                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 3 * w);
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + w + n * 3 * w);
                 for (int i = 0; i < n; i++)
                 {
                     int at = table.Offset + w + i * 3 * w;
@@ -2331,13 +2333,13 @@ public sealed class DisVm
                 int w = Layout.WordBytes;
                 int n = Layout.ReadWord(table.Buffer!, table.Offset);
                 long value = RdL(Source(inst));
-                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 6 * w);
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + 2 * w + n * 6 * w);
                 for (int i = 0; i < n; i++)
                 {
                     int at = table.Offset + 2 * w + i * 6 * w;
                     long lo = Layout.ReadBig(table.Buffer!, at);
                     long hi = Layout.ReadBig(table.Buffer!, at + w);
-                    if (value >= lo && value <= hi)
+                    if (value >= lo && value < hi)
                     {
                         pc = Layout.ReadWord(table.Buffer!, at + 4 * w);
                         break;

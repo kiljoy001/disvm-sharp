@@ -38,7 +38,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:invert";
 	r := IPint.random(8, 16);
 	n := r.bits();
-	if(n < 8 || n > 16)
+	if(n < 1 || n > 16)
 		raise "fail:random";
 	sys->print("key-ok\n");
 }

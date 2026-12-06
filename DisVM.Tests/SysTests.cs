@@ -106,6 +106,30 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "casetest32.dis")]
+    [InlineData(WordSize.Bits64, "casetest64.dis")]
+    public void Int_case_chooses_a_range_or_the_default(WordSize wordSize, string fixture)
+    {
+        foreach (var (args, expected) in new[]
+        {
+            (new[] { "casetest" }, "default\n"),
+            (new[] { "casetest", "one" }, "one\n"),
+            (new[] { "casetest", "one", "two" }, "two\n"),
+        })
+        {
+            var output = new StringWriter();
+            var vm = new DisVm(wordSize, output);
+            vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+            var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+            var result = vm.Run(module, 100_000, args);
+
+            Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+            Assert.Equal(expected, output.ToString());
+        }
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "keytest32.dis")]
     [InlineData(WordSize.Bits64, "keytest64.dis")]
     public void Keyring_shares_digests_and_ipints(WordSize wordSize, string fixture)

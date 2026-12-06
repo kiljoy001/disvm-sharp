@@ -70,8 +70,9 @@ public static class IPintsNative
         ip.Export("IPint.iptostr", ToStr, (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(ToString(Unwrap(vm, f), vm.ReadArgWord(f, 1))).Handle));
         ip.Export("IPint.strtoip", 0x12d7a943, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Parse(vm.ReadArgString(f, 0) ?? "0", vm.ReadArgWord(f, 1)))));
         if (keyring)
+            // 9front's Keyring_IPint_random uses maxbits and ignores minbits.
             ip.Export("IPint.random", 0x70bcd6f1, (vm, f) =>
-                vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 0), vm.ReadArgWord(f, 1)))));
+                vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 1)))));
         else
             ip.Export("IPint.random", IntArg, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 0)))));
     }
@@ -132,11 +133,8 @@ public static class IPintsNative
         return t.Sign < 0 ? t + m : t;
     }
 
-    private static BigInteger Random(int bits) => Random(bits, bits);
-
-    private static BigInteger Random(int minBits, int maxBits)
+    private static BigInteger Random(int bits)
     {
-        int bits = maxBits > minBits ? RandomNumberGenerator.GetInt32(minBits, maxBits + 1) : Math.Max(minBits, maxBits);
         if (bits <= 0) return BigInteger.Zero;
         var bytes = new byte[(bits + 7) / 8];
         System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
