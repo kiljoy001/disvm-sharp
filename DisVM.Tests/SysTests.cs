@@ -89,6 +89,23 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "mathtest32.dis")]
+    [InlineData(WordSize.Bits64, "mathtest64.dis")]
+    public void Math_module_answers_scalar_and_array_calls(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(MathNative.Create());
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "mathtest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("math-ok\n", output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "exctest32.dis")]
     [InlineData(WordSize.Bits64, "exctest64.dis")]
     public void Exception_handler_catches_the_named_string(WordSize wordSize, string fixture)
