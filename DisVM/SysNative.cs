@@ -60,6 +60,8 @@ public static class SysNative
             .Export("fwstat", 0x50a6c7e0, sys.Namespace)
             .Export("stream", unchecked((int)0xb9e8f9ea), sys.Namespace)
             .Export("fd2path", 0x749c6042, sys.Fd2Path)
+            .Export("iounit", 0x5583b730, sys.Iounit)
+            .Export("fversion", unchecked((int)0xfe9c0a06), sys.Fversion)
             .Export("utfbytes", 0x1d4a1f4, sys.UtfBytes)
             .Export("pread", 0x9d8aac6, sys.Pread)
             .Export("pipe", 0x1f2c52ea, sys.Pipe)
@@ -663,6 +665,25 @@ public static class SysNative
             ulong QidPath, uint QidVers, uint QidType,
             uint Mode, uint Atime, uint Mtime, ulong Length, uint Type, uint Dev);
 
+
+        public void Iounit(DisVm vm, DisFrame frame)
+            => vm.SetReturnWord(frame, vm.ReadArgRef(frame, 0) is DisFd ? 8192 : -1);
+
+        public void Fversion(DisVm vm, DisFrame frame)
+        {
+            var (buffer, offset) = vm.ReturnStorage(frame);
+            int w = vm.Layout.WordBytes;
+            if (vm.ReadArgRef(frame, 0) is not DisFd)
+            {
+                vm.Layout.WriteWord(buffer, offset, -1);
+                vm.Layout.WriteHandle(buffer, offset + w, -1);
+                return;
+            }
+
+            int msize = vm.ReadArgWord(frame, 1);
+            vm.Layout.WriteWord(buffer, offset, msize > 0 ? msize : 8192);
+            vm.Layout.WriteHandle(buffer, offset + w, vm.Heap.NewString("9P2000").Handle);
+        }
 
         public void Fd2Path(DisVm vm, DisFrame frame)
         {

@@ -46,5 +46,10 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:bind-read";
 	if(sys->unmount("/sub", "/x") < 0)
 		raise "fail:unmount";
+	if(sys->iounit(f) <= 0)
+		raise "fail:iounit";
+	(msize, ver) := sys->fversion(f, 8192, "9P2000");
+	if(msize <= 0 || ver != "9P2000")
+		raise "fail:fversion";
 	sys->print("dirstat-ok\n");
 }
