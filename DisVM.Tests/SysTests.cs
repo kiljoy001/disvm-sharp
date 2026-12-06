@@ -72,6 +72,22 @@ public class SysTests
         Assert.Equal("pipe-ok\n", output.ToString());
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32, "alttest32.dis")]
+    [InlineData(WordSize.Bits64, "alttest64.dis")]
+    public void Alt_selects_a_ready_receive_and_a_wildcard(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "alttest" });
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("alt-ok\n", output.ToString());
+    }
+
     [Fact]
     public void Unhandled_fail_raise_sets_host_exit_status()
     {

@@ -25,6 +25,7 @@ public sealed class DisVm
 
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
+    private readonly List<DisProcess> _alts = new();
     private readonly List<DisProgFaultEventArgs> _faults = new();
     private readonly Dictionary<Task, Action> _pendingIo = new();
     private readonly List<DisProcess> _processes = new();
@@ -173,6 +174,11 @@ public sealed class DisVm
         {
             if (_ready.Count == 0)
             {
+                if (PollAlts())
+                {
+                    continue;
+                }
+
                 if (_pendingIo.Count > 0)
                 {
                     var done = Task.WhenAny(_pendingIo.Keys).GetAwaiter().GetResult();
@@ -326,6 +332,11 @@ public sealed class DisVm
         {
             if (_ready.Count == 0)
             {
+                if (PollAlts())
+                {
+                    continue;
+                }
+
                 if (_pendingIo.Count > 0)
                 {
                     var done = await Task.WhenAny(_pendingIo.Keys);
@@ -887,6 +898,174 @@ public sealed class DisVm
     }
 
     /// <summary>ISEND: source is the value, destination is the channel.</summary>
+    // IALT/INBALT: the compiler's table is nsend, nrecv, then (channel address,
+    // value address) pairs.  A case is ready when the channel can take or give
+    // a value; the selected case number is written to the destination and the
+    // following IGOTO dispatches.  A blocking alt parks the Prog and the
+    // scheduler polls the same readiness, as Limbo's channels are cooperative.
+    private void ExecuteAlt(DisInstruction inst, bool nonBlocking)
+    {
+        Addr table = Source(inst);
+        int nsend = WordAt(table, 0);
+        int nrecv = WordAt(table, Layout.WordBytes);
+        int total = nsend + nrecv;
+        if (nsend < 0 || nrecv < 0)
+            throw new DisRuntimeException("ALT has a negative case count");
+
+        var cases = new List<AltCase>(total);
+        for (int i = 0; i < total; i++)
+        {
+            int at = table.Offset + (2 + 2 * i) * Layout.WordBytes;
+            int channelToken = Layout.ReadWord(table.Buffer!, at);
+            int valueToken = Layout.ReadWord(table.Buffer!, at + Layout.WordBytes);
+            if (!TryDecodeAddress(valueToken, out Addr valueAddr))
+                throw new DisRuntimeException("ALT table has an invalid value address");
+            Addr channelAddr = TryDecodeAddress(channelToken, out Addr decoded) ? decoded : new Addr(FrameData, (channelToken + Nreg - 1) * Layout.WordBytes);
+            int handle = Layout.ReadHandle(channelAddr.Buffer!, channelAddr.Offset);
+            if (Heap.Resolve(handle) is not DisChannel channel)
+                throw new DisRuntimeException("ALT case is not a channel");
+            cases.Add(new AltCase(channel, i < nsend, valueAddr));
+        }
+
+        int ready = -1;
+        int seen = 0;
+        for (int i = 0; i < cases.Count; i++)
+        {
+            if (cases[i].Ready)
+            {
+                if (Random.Shared.Next(++seen) == 0) ready = i;
+            }
+        }
+
+        if (ready >= 0)
+        {
+            PerformAlt(cases[ready]);
+            WrW(Destination(inst), ready);
+            return;
+        }
+
+        if (nonBlocking)
+        {
+            WrW(Destination(inst), total);
+            return;
+        }
+
+        var p = _current ?? throw new DisRuntimeException("ALT outside a process");
+        p.Alt = new AltWait(cases, Destination(inst));
+        p.State = ProcessState.Alt;
+        _alts.Add(p);
+    }
+
+    // Poll parked alts when nothing else can run.  A case that became ready is
+    // performed, the result slot written, and the Prog made runnable again.
+    private bool PollAlts()
+    {
+        for (int i = _alts.Count - 1; i >= 0; i--)
+        {
+            var p = _alts[i];
+            if (p.State == ProcessState.Done)
+            {
+                _alts.RemoveAt(i);
+                continue;
+            }
+
+            if (p.Alt is not AltWait alt)
+            {
+                _alts.RemoveAt(i);
+                continue;
+            }
+
+            int ready = -1;
+            int seen = 0;
+            for (int at = 0; at < alt.Cases.Count; at++)
+            {
+                if (alt.Cases[at].Ready)
+                {
+                    if (Random.Shared.Next(++seen) == 0) ready = at;
+                }
+            }
+
+            if (ready < 0)
+            {
+                continue;
+            }
+
+            PerformAlt(alt.Cases[ready]);
+            Layout.WriteWord(alt.Result.Buffer!, alt.Result.Offset, ready);
+            p.Alt = null;
+            _alts.RemoveAt(i);
+            Wake(p);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void PerformAlt(AltCase c)
+    {
+        DisChannel channel = c.Channel;
+        if (c.Send)
+        {
+            byte[] value = CopyValue(c.Value, channel.ElementSize);
+            if (channel.RecvQueue.Count > 0)
+            {
+                DisProcess r = channel.RecvQueue.Dequeue();
+                if (r.RecvBuffer is null)
+                    throw new DisRuntimeException("blocked receiver has no buffer");
+                Array.Copy(value, 0, r.RecvBuffer, r.RecvOffset, value.Length);
+                r.RecvBuffer = null;
+                r.Channel = null;
+                Wake(r);
+            }
+            else
+            {
+                channel.Buffer.Add(value);
+            }
+
+            return;
+        }
+
+        byte[] received;
+        if (channel.SendQueue.Count > 0)
+        {
+            DisProcess s = channel.SendQueue.Dequeue();
+            received = s.PendingValue ?? throw new DisRuntimeException("blocked sender has no value");
+            s.PendingValue = null;
+            s.Channel = null;
+            Wake(s);
+        }
+        else
+        {
+            received = channel.Buffer[0];
+            channel.Buffer.RemoveAt(0);
+            AdmitSender(channel);
+        }
+
+        StoreValue(c.Value, received);
+    }
+
+    private int WordAt(Addr a, int offset) => Layout.ReadWord(a.Buffer!, a.Offset + offset);
+
+    private sealed class AltCase(DisChannel channel, bool send, Addr value)
+    {
+        public DisChannel Channel { get; } = channel;
+
+        public bool Send { get; } = send;
+
+        public Addr Value { get; } = value;
+
+        public bool Ready => Send
+            ? Channel.RecvQueue.Count > 0 || Channel.Buffer.Count < Channel.Capacity
+            : Channel.SendQueue.Count > 0 || Channel.Buffer.Count > 0;
+    }
+
+    private sealed class AltWait(List<AltCase> cases, Addr result)
+    {
+        public List<AltCase> Cases { get; } = cases;
+
+        public Addr Result { get; } = result;
+    }
+
     private void DoSend(Addr valueAddr, Addr channelAddr)
     {
         var c = GetChannel(channelAddr);
@@ -1244,6 +1423,14 @@ public sealed class DisVm
                 WrL(Destination(inst), (long)((ulong)RdL(Middle(inst)) >> (RdW(Source(inst)) & 63))); return;
 
             case Opcode.INEGF: WrF(Destination(inst), -RdF(Source(inst))); return;
+
+            case Opcode.IALT:
+                ExecuteAlt(inst, nonBlocking: false);
+                return;
+            case Opcode.INBALT:
+                ExecuteAlt(inst, nonBlocking: true);
+                return;
+
 
             case Opcode.ISHRB: WrB(Destination(inst), (byte)(RdB(Middle(inst)) >> (RdW(Source(inst)) & 7))); return;
             case Opcode.IMULX:

@@ -32,6 +32,7 @@ internal enum ProcessState
     Recv,
     Sleeping,
     Io,
+    Alt,
     Done,
 }
 
@@ -59,6 +60,9 @@ internal sealed class DisProcess
     public byte[]? PendingValue { get; set; }
     public byte[]? RecvBuffer { get; set; }
     public int RecvOffset { get; set; }
+
+    // Blocked alt state: the cases, their result slot, and whether it was non-blocking.
+    public object? Alt { get; set; }
 
     // Sleep queue.
     public long WakeAtMs { get; set; }
