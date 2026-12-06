@@ -106,6 +106,23 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "crypttest32.dis")]
+    [InlineData(WordSize.Bits64, "crypttest64.dis")]
+    public void Crypt_module_hashes_and_rc4s(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(CryptNative.Create());
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "crypttest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("crypt-ok\n", output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "iptest32.dis")]
     [InlineData(WordSize.Bits64, "iptest64.dis")]
     public void IPints_module_carries_big_integers(WordSize wordSize, string fixture)
