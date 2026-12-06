@@ -88,6 +88,22 @@ public class SysTests
         Assert.Equal("alt-ok\n", output.ToString());
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32, "exctest32.dis")]
+    [InlineData(WordSize.Bits64, "exctest64.dis")]
+    public void Exception_handler_catches_the_named_string(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "exctest" });
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("caught\nafter\n", output.ToString());
+    }
+
     [Fact]
     public void Unhandled_fail_raise_sets_host_exit_status()
     {

@@ -27,6 +27,7 @@ public sealed class DisModule
     private readonly List<DisDataRecord> _dataRecords;
     private readonly List<DisExternalLink> _externalLinks;
     private readonly List<DisLinkageDescriptor> _linkageDescriptors;
+    private readonly List<DisHandler> _handlers;
 
     private DisModule(
         string source,
@@ -57,7 +58,8 @@ public sealed class DisModule
         List<DisExternalLink> externalLinks,
         List<DisLinkageDescriptor> linkageDescriptors,
         int ldtImportCount,
-        int exceptionCount)
+        int exceptionCount,
+        List<DisHandler> handlers)
     {
         Source = source;
         WordSize = wordSize;
@@ -88,6 +90,7 @@ public sealed class DisModule
         _linkageDescriptors = linkageDescriptors;
         LdtImportCount = ldtImportCount;
         ExceptionCount = exceptionCount;
+        _handlers = handlers;
     }
 
     public string Source { get; }
@@ -107,6 +110,8 @@ public sealed class DisModule
     public int ExternalLinkCount => _externalLinks.Count;
     public int LdtImportCount { get; }
     public int ExceptionCount { get; }
+
+    public IReadOnlyList<DisHandler> Handlers => _handlers;
 
     /// <summary>Type descriptor by its in-file id (load.c m->type[id]).</summary>
     public DisTypeDescriptor? GetType(int id) => _types.FirstOrDefault(t => t.Id == id);
@@ -166,6 +171,7 @@ public sealed class DisModule
         var dataRecords = new List<DisDataRecord>();
         var links = new List<DisExternalLink>();
         var linkageDescriptors = new List<DisLinkageDescriptor>();
+        var handlers = new List<DisHandler>();
 
         // --- header: load.c parsemod() lines 159-196 ---------------------
         int magic = r.ReadOperand();
@@ -400,18 +406,27 @@ public sealed class DisModule
             for (int i = 0; i < nh; i++)
             {
                 r.ReadOperand(); // eoff
-                r.ReadOperand(); // pc1
-                r.ReadOperand(); // pc2
+                int pc1 = r.ReadOperand();
+                int pc2 = r.ReadOperand();
                 r.ReadOperand(); // exception type index
                 int n = r.ReadOperand();
                 int count = n & 0xffff;
                 if (count < 0) throw r.Error("negative exception count");
+                var cases = new List<DisExceptionCase>(count);
                 for (int j = 0; j < count; j++)
                 {
-                    r.ReadCString();
-                    r.ReadOperand(); // handler pc
+                    string caseName = r.ReadCString();
+                    cases.Add(new DisExceptionCase { Name = caseName, Pc = r.ReadOperand() });
                 }
-                r.ReadOperand(); // default handler pc
+
+                int defaultPc = r.ReadOperand();
+                handlers.Add(new DisHandler
+                {
+                    Pc1 = pc1,
+                    Pc2 = pc2,
+                    DefaultPc = defaultPc,
+                    Cases = cases,
+                });
             }
             r.Skip(1);
         }
@@ -445,7 +460,7 @@ public sealed class DisModule
             ldtStart, ldtLength,
             excStart, excLength,
             name, instructions, types, dataRecords, links, linkageDescriptors,
-            ldtImportCount, exceptionCount);
+            ldtImportCount, exceptionCount, handlers);
         module.Image = image;
         return module;
     }

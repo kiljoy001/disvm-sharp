@@ -214,6 +214,12 @@ public sealed class DisVm
                 }
                 catch (DisRaiseException ex)
                 {
+                    if (TryHandleRaise(p, inst.Index, ex.Value))
+                    {
+                        SaveProcess(p);
+                        continue;
+                    }
+
                     var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
                     _faults.Add(fault);
                     ProgFaulted?.Invoke(this, fault);
@@ -248,6 +254,59 @@ public sealed class DisVm
         var resultFrame = _mainProcess.Frame;
         return new DisExecutionResult(resultFrame, _exitCode, _exitMessage, _executed,
             _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
+    }
+
+    // emu/port/exception.c's ematch: an exact name, or a prefix ending in '*'.
+    private static bool ExceptionMatch(string pattern, string value)
+    {
+        if (pattern == value)
+            return true;
+        return pattern.Length > 0 && pattern[^1] == '*' &&
+            value.StartsWith(pattern[..^1], StringComparison.Ordinal);
+    }
+
+    // A string exception is caught by the default handler of the innermost
+    // handler whose pc range contains the raise; named cases are for ADT
+    // exceptions, which this VM does not yet construct.  Unwind frames to the
+    // frame that owns the handler, as emu/port/exception.c's handler does.
+    private bool TryHandleRaise(DisProcess p, int pc, string value)
+    {
+        DisFrame? frame = _frame;
+        int at = pc;
+        while (frame is not null)
+        {
+            foreach (DisHandler h in frame.Module.Handlers)
+            {
+                if (at < h.Pc1 || at >= h.Pc2)
+                    continue;
+
+                int target = h.DefaultPc;
+                foreach (DisExceptionCase c in h.Cases)
+                {
+                    if (ExceptionMatch(c.Name, value))
+                    {
+                        target = c.Pc;
+                        break;
+                    }
+                }
+
+                if (target is < 0 or int.MaxValue)
+                    continue;
+
+                _frame = frame;
+                _module = frame.Module;
+                _mp = frame.Instance?.Mp ?? _mp;
+                _pc = target;
+                return true;
+            }
+
+            if (frame.SavedFp < 0 || !_frames.TryGetValue(frame.SavedFp, out DisFrame? caller))
+                break;
+            at = frame.SavedPc - 1;
+            frame = caller;
+        }
+
+        return false;
     }
 
     private void LoadProcess(DisProcess p)
@@ -368,6 +427,12 @@ public sealed class DisVm
                 try { Execute(inst); }
                 catch (DisRaiseException ex)
                 {
+                    if (TryHandleRaise(p, inst.Index, ex.Value))
+                    {
+                        SaveProcess(p);
+                        continue;
+                    }
+
                     var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
                     _faults.Add(fault);
                     ProgFaulted?.Invoke(this, fault);
