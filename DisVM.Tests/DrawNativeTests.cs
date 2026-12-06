@@ -77,7 +77,9 @@ public class DrawNativeTests
         var output = new StringWriter();
         var vm = new DisVm(wordSize, output);
         vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
-        vm.RegisterNativeModule(DrawNative.Create(vm).Module);
+        var draw = DrawNative.Create(vm);
+        draw.FontPath = Path.Combine(FixtureRoot, "fonts", "ascii.6x10.font");
+        vm.RegisterNativeModule(draw.Module);
 
         var module = DisModule.Load(Path.Combine(FixtureRoot, "draw", fixture), wordSize);
         var result = vm.Run(module, 100_000, new[] { "geomtest" });

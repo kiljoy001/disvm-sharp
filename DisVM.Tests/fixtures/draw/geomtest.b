@@ -12,7 +12,7 @@ init(nil: ref Draw->Context, nil: list of string)
 {
 	sys := load Sys Sys->PATH;
 	draw := load Draw Draw->PATH;
-	Display, Image, Point, Rect, Screen: import draw;
+	Display, Image, Point, Rect, Screen, Font: import draw;
 
 	p := Point(1,2).add(Point(3,4));
 	if(p.x != 4 || p.y != 6)
@@ -65,5 +65,10 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:readpixels";
 	if(img2.writepixels(Rect((0,0),(8,8)), buf) <= 0)
 		raise "fail:writepixels";
+	if(img2.origin(Point(0,0), Point(1,1)) < 0)
+		raise "fail:origin";
+	ft := draw->Font.open(d, "*default*");
+	if(ft == nil || ft.width("abc") <= 0)
+		raise "fail:fontwidth";
 	sys->print("geom-ok\n");
 }

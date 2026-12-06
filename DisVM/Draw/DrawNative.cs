@@ -71,6 +71,8 @@ public sealed class DrawNative
             .Export("Image.draw", unchecked((int)0xe2951762), (v, f) => d.ImageDraw(f))
             .Export("Image.line", 0x7288c7b9, (v, f) => d.ImageLine(f, false))
             .Export("Image.lineop", unchecked((int)0xe34363b9), (v, f) => d.ImageLine(f, true))
+            .Export("Image.origin", unchecked((int)0x9171b0bd), (v, f) => d.ImageOrigin(f))
+            .Export("Font.width", 0x1c70cba4, (v, f) => d.FontWidth(f))
             .Export("Image.readpixels", unchecked((int)0x93d30c7c), (v, f) => d.ImagePixels(f, false))
             .Export("Image.writepixels", unchecked((int)0x93d30c7c), (v, f) => d.ImagePixels(f, true))
             .Export("Image.fillellipse", unchecked((int)0xc2961c2b), (v, f) => d.ImageFillEllipse(f))
@@ -333,6 +335,32 @@ public sealed class DrawNative
         uint color = src.GetRgba(sp.X, sp.Y);
         DrawRenderer.Line(dst, p0, p1, color, radius);
         _ = withOp;
+    }
+
+    private void ImageOrigin(DisFrame f)
+    {
+        var image = Img(f, 0);
+        if (image is null)
+        {
+            _vm.SetReturnWord(f, -1);
+            return;
+        }
+
+        var log = Pt(_vm, f, 1);
+        var scr = Pt(_vm, f, 3);
+        int dx = scr.X - log.X, dy = scr.Y - log.Y;
+        image.R = DRect.Rect(image.R.Min.X + dx, image.R.Min.Y + dy,
+                             image.R.Max.X + dx, image.R.Max.Y + dy);
+        image.ClipR = DRect.Rect(image.ClipR.Min.X + dx, image.ClipR.Min.Y + dy,
+                                 image.ClipR.Max.X + dx, image.ClipR.Max.Y + dy);
+        _vm.SetReturnWord(f, 1);
+    }
+
+    private void FontWidth(DisFrame f)
+    {
+        var font = Font(f, 0);
+        string s = _vm.ReadArgString(f, 1) ?? "";
+        _vm.SetReturnWord(f, font is null || s.Length == 0 ? 0 : font.Width(s));
     }
 
     private void ImagePixels(DisFrame f, bool write)
