@@ -10,9 +10,17 @@ namespace DisVM;
 /// </summary>
 public static class IPintsNative
 {
-    public static DisNativeModule Create()
+    public static DisNativeModule Create() => Create("$IPints", keyring: false);
+
+    public static DisNativeModule Create(string name, bool keyring)
     {
-        var ip = new DisNativeModule("$IPints");
+        var ip = new DisNativeModule(name);
+        AddExports(ip, keyring);
+        return ip;
+    }
+
+    public static void AddExports(DisNativeModule ip, bool keyring)
+    {
         const int Bin = unchecked((int)0xa47c1b24);
         const int Un = unchecked((int)0x491fbd11);
         const int IntArg = unchecked((int)0x95dc8b6d);
@@ -42,6 +50,11 @@ public static class IPintsNative
             vm.SetReturnTwoHandles(f, Wrap(vm, a / b), Wrap(vm, a % b));
         });
         ip.Export("IPint.mod", Bin, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f, 0) % Unwrap(vm, f, 1))));
+        ip.Export("IPint.invert", Bin, (vm, f) =>
+        {
+            try { vm.SetReturnHandle(f, Wrap(vm, ModInverse(Unwrap(vm, f, 0), Unwrap(vm, f, 1)))); }
+            catch (ArithmeticException) { vm.SetReturnHandle(f, -1); }
+        });
         ip.Export("IPint.neg", Un, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, -Unwrap(vm, f))));
         ip.Export("IPint.copy", Un, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f))));
         ip.Export("IPint.eq", Cmp, (vm, f) => vm.SetReturnWord(f, Unwrap(vm, f, 0) == Unwrap(vm, f, 1) ? 1 : 0));
@@ -56,8 +69,11 @@ public static class IPintsNative
         ip.Export("IPint.expmod", unchecked((int)0xe6105024), (vm, f) => vm.SetReturnHandle(f, Wrap(vm, BigInteger.ModPow(Unwrap(vm, f, 0), Unwrap(vm, f, 1), Unwrap(vm, f, 2)))));
         ip.Export("IPint.iptostr", ToStr, (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(ToString(Unwrap(vm, f), vm.ReadArgWord(f, 1))).Handle));
         ip.Export("IPint.strtoip", 0x12d7a943, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Parse(vm.ReadArgString(f, 0) ?? "0", vm.ReadArgWord(f, 1)))));
-        ip.Export("IPint.random", IntArg, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 0)))));
-        return ip;
+        if (keyring)
+            ip.Export("IPint.random", 0x70bcd6f1, (vm, f) =>
+                vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 0), vm.ReadArgWord(f, 1)))));
+        else
+            ip.Export("IPint.random", IntArg, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Random(vm.ReadArgWord(f, 0)))));
     }
 
     private static int Wrap(DisVm vm, BigInteger value)
@@ -102,8 +118,25 @@ public static class IPintsNative
             System.Globalization.CultureInfo.InvariantCulture, out BigInteger value) ? value : BigInteger.Zero;
     }
 
-    private static BigInteger Random(int bits)
+    private static BigInteger ModInverse(BigInteger a, BigInteger m)
     {
+        BigInteger t = 0, nextT = 1, r = m, nextR = a % m;
+        if (nextR.Sign < 0) nextR += m;
+        while (!nextR.IsZero)
+        {
+            BigInteger q = r / nextR;
+            (t, nextT) = (nextT, t - q * nextT);
+            (r, nextR) = (nextR, r - q * nextR);
+        }
+        if (r != BigInteger.One) throw new ArithmeticException("not invertible");
+        return t.Sign < 0 ? t + m : t;
+    }
+
+    private static BigInteger Random(int bits) => Random(bits, bits);
+
+    private static BigInteger Random(int minBits, int maxBits)
+    {
+        int bits = maxBits > minBits ? RandomNumberGenerator.GetInt32(minBits, maxBits + 1) : Math.Max(minBits, maxBits);
         if (bits <= 0) return BigInteger.Zero;
         var bytes = new byte[(bits + 7) / 8];
         System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);

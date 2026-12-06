@@ -20,7 +20,12 @@ public static class CryptNative
     public static DisNativeModule Create()
     {
         var crypt = new DisNativeModule("$Crypt");
+        AddExports(crypt);
+        return crypt;
+    }
 
+    public static void AddExports(DisNativeModule crypt)
+    {
         Digest(crypt, "sha1", "SHA1");
         Digest(crypt, "sha224", "SHA224");
         Digest(crypt, "sha256", "SHA256");
@@ -41,7 +46,6 @@ public static class CryptNative
         crypt.Export("dessetup", SetupSig, (vm, f) => Setup(vm, f, BlockCipher.Des));
         crypt.Export("desecb", CbcSig, (vm, f) => Cbc(vm, f, BlockCipher.Des, cbc: false));
         crypt.Export("descbc", CbcSig, (vm, f) => Cbc(vm, f, BlockCipher.Des, cbc: true));
-        return crypt;
     }
 
     private static void Digest(DisNativeModule crypt, string name, string algorithm)

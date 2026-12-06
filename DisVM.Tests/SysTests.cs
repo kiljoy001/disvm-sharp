@@ -106,6 +106,23 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "keytest32.dis")]
+    [InlineData(WordSize.Bits64, "keytest64.dis")]
+    public void Keyring_shares_digests_and_ipints(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(KeyringNative.Create());
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "keytest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("key-ok\n", output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "dirstat32.dis")]
     [InlineData(WordSize.Bits64, "dirstat64.dis")]
     public void Dirread_stat_and_bind_use_the_sandbox(WordSize wordSize, string fixture)
