@@ -922,9 +922,22 @@ public sealed class DisVm
                 throw new DisRuntimeException("ALT table has an invalid value address");
             Addr channelAddr = TryDecodeAddress(channelToken, out Addr decoded) ? decoded : new Addr(FrameData, (channelToken + Nreg - 1) * Layout.WordBytes);
             int handle = Layout.ReadHandle(channelAddr.Buffer!, channelAddr.Offset);
-            if (Heap.Resolve(handle) is not DisChannel channel)
+            if (Heap.Resolve(handle) is DisArray array)
+            {
+                for (int j = 0; j < array.Length; j++)
+                {
+                    int eh = Layout.ReadHandle(array.Data, array.Offset + j * Layout.WordBytes);
+                    if (Heap.Resolve(eh) is not DisChannel channel)
+                        throw new DisRuntimeException("ALT array element is not a channel");
+                    cases.Add(new AltCase(channel, i < nsend, new Addr(valueAddr.Buffer!, valueAddr.Offset + Layout.WordBytes), j, valueAddr));
+                }
+
+                continue;
+            }
+
+            if (Heap.Resolve(handle) is not DisChannel single)
                 throw new DisRuntimeException("ALT case is not a channel");
-            cases.Add(new AltCase(channel, i < nsend, valueAddr));
+            cases.Add(new AltCase(single, i < nsend, valueAddr, -1, default));
         }
 
         int ready = -1;
@@ -1003,6 +1016,9 @@ public sealed class DisVm
 
     private void PerformAlt(AltCase c)
     {
+        if (c.ArrayIndex >= 0)
+            Layout.WriteWord(c.IndexAddress.Buffer!, c.IndexAddress.Offset, c.ArrayIndex);
+
         DisChannel channel = c.Channel;
         if (c.Send)
         {
@@ -1046,13 +1062,17 @@ public sealed class DisVm
 
     private int WordAt(Addr a, int offset) => Layout.ReadWord(a.Buffer!, a.Offset + offset);
 
-    private sealed class AltCase(DisChannel channel, bool send, Addr value)
+    private sealed class AltCase(DisChannel channel, bool send, Addr value, int arrayIndex, Addr indexAddress)
     {
         public DisChannel Channel { get; } = channel;
 
         public bool Send { get; } = send;
 
         public Addr Value { get; } = value;
+
+        public int ArrayIndex { get; } = arrayIndex;
+
+        public Addr IndexAddress { get; } = indexAddress;
 
         public bool Ready => Send
             ? Channel.RecvQueue.Count > 0 || Channel.Buffer.Count < Channel.Capacity
