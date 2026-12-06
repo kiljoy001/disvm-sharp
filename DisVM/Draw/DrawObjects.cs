@@ -122,7 +122,7 @@ public sealed class DisScreen : DisHeapObject
 
     public int Id { get; internal set; }
     public DisImage Image { get; }
-    public DisImage Fill { get; }
+    public DisImage Fill { get; internal set; }
     public DisDisplay Display { get; }
 
     public DisImage NewWindow(DRect r, int backing, int color) => Display.NewImage(r, DrawChans.RGBA32, 0, color);

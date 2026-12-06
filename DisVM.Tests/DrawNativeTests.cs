@@ -69,6 +69,23 @@ public class DrawNativeTests
         Assert.True(sawWhite, "font text should have drawn white pixels");
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32, "geomtest32.dis")]
+    [InlineData(WordSize.Bits64, "geomtest64.dis")]
+    public void Draw_geometry_methods_answer_from_limbo(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(DrawNative.Create(vm).Module);
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "draw", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "geomtest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("geom-ok\n", output.ToString());
+    }
+
     [Fact]
     public void Host_events_are_queued_in_order()
     {
