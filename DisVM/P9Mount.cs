@@ -1,5 +1,6 @@
 using NinePSharp.Client;
 using NinePSharp.Constants;
+using NinePSharp.Messages;
 
 namespace DisVM;
 
@@ -68,6 +69,28 @@ public sealed class P9Mount
         return new P9File(Client, fid);
     }
 
+    /// <summary>Stat one path: walk to it, ask for its Dir, and clunk.</summary>
+    public Stat Stat(string path)
+        => StatAsync(path).GetAwaiter().GetResult();
+
+    public async Task<Stat> StatAsync(string path)
+    {
+        uint fid = Client.GetNextFid();
+        var comps = Components(path);
+        try
+        {
+            var walk = await Client.WalkAsync(RootFid, fid, comps);
+            if (walk.Wqid.Length != comps.Length)
+                throw new DisRuntimeException($"9P: path not found: {path}");
+            var r = await Client.StatAsync(fid);
+            return r.Stat;
+        }
+        finally
+        {
+            await Client.ClunkAsync(fid);
+        }
+    }
+
     public P9File Create(string path, int mode, int perm)
         => CreateAsync(path, mode, perm).GetAwaiter().GetResult();
 
@@ -120,6 +143,45 @@ public sealed class P9File
         var r = await Client.WriteAsync(Fid, Offset, data);
         Offset += (uint)r.Count;
         return (int)r.Count;
+    }
+
+    public Stat Stat() => Client.StatAsync(Fid).GetAwaiter().GetResult().Stat;
+
+    private readonly List<byte> _dirPending = [];
+
+    /// <summary>
+    /// Read the next batch of 9P directory entries.  A stat entry begins with
+    /// the 2-byte size of the rest of the entry, as in Rstat.
+    /// </summary>
+    public async Task<List<Stat>> ReaddirAsync()
+    {
+        var entries = new List<Stat>();
+        while (entries.Count == 0)
+        {
+            var r = await Client.ReadAsync(Fid, Offset, 8192);
+            if (r.Count == 0)
+                return entries;
+            Offset += (uint)r.Count;
+            _dirPending.AddRange(r.Data.ToArray());
+
+            int off = 0;
+            while (off + 2 <= _dirPending.Count)
+            {
+                int entrySize = _dirPending[off] | (_dirPending[off + 1] << 8);
+                int total = entrySize + 2;
+                if (off + total > _dirPending.Count)
+                    break;
+                byte[] item = _dirPending.GetRange(off, total).ToArray();
+                int itemOff = 0;
+                entries.Add(new Stat(item, ref itemOff));
+                off += total;
+            }
+
+            if (off > 0)
+                _dirPending.RemoveRange(0, off);
+        }
+
+        return entries;
     }
 
     public void Close() => CloseAsync().GetAwaiter().GetResult();

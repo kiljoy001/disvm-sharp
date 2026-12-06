@@ -52,6 +52,20 @@ public sealed class DisHeap
         return Add(new DisArray(elementType, length, data), size);
     }
 
+    public DisArray AllocateSlice(DisArray source, int start, int length)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (start < 0 || length < 0 || start + length > source.Length)
+            throw new DisRuntimeException("array slice out of bounds");
+        int size = source.ElementType.Size;
+        var slice = new DisArray(source.ElementType, length, source.Data)
+        {
+            Offset = source.Offset + start * size,
+            Root = source.Root ?? source,
+        };
+        return Add(slice, 0);
+    }
+
     public DisString NewString(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -67,6 +81,14 @@ public sealed class DisHeap
     public DisList Cons(DisValue head, DisList? tail = null, DisTypeDescriptor? elementType = null)
         => Add(new DisList(head, tail, elementType), Layout.WordBytes * 2);
 
+    /// <summary>A list cell whose head is raw bytes (CONSM/CONSMP).</summary>
+    public DisList ConsRaw(byte[] head, DisTypeDescriptor? elementType, DisList? tail)
+    {
+        ArgumentNullException.ThrowIfNull(head);
+        var cell = new DisList(default, tail, elementType) { HeadData = head };
+        return Add(cell, Layout.WordBytes * 2 + head.Length);
+    }
+
     public DisOpaque NewOpaque(object value, int dataSize = 0)
         => Add(new DisOpaque(value, dataSize > 0 ? new byte[dataSize] : null), dataSize);
 
@@ -77,8 +99,9 @@ public sealed class DisHeap
     }
 
     public DisFd NewFd(int fd, bool readable, bool writable,
-        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null)
-        => Add(new DisFd(fd, readable, writable, stream, writer, p9), 0);
+        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null,
+        DirectoryInfo? directory = null)
+        => Add(new DisFd(fd, readable, writable, stream, writer, p9, directory), 0);
 
     /// <summary>Allocate a typed channel. Capacity is in values, not bytes.</summary>
     public DisChannel NewChannel(DisTypeDescriptor? elementType, int capacity)
@@ -166,10 +189,11 @@ public sealed class DisHeap
             }
             case DisArray a:
             {
+                if (a.Root is not null) yield return a.Root.Handle;
                 int elemSlots = a.ElementType.Size / Layout.WordBytes;
                 for (int i = 0; i < a.Length; i++)
                 {
-                    int baseOffset = i * a.ElementType.Size;
+                    int baseOffset = a.Offset + i * a.ElementType.Size;
                     for (int slot = 0; slot < elemSlots; slot++)
                         if (Layout.IsPointerSlot(a.ElementType, slot))
                             yield return Layout.ReadHandle(a.Data, baseOffset + slot * Layout.WordBytes);
@@ -181,6 +205,13 @@ public sealed class DisHeap
                     yield return l.Tail.Handle;
                 if (l.Head.Reference is not null)
                     yield return l.Head.Reference.Handle;
+                if (l.HeadData is not null && l.ElementType is not null)
+                {
+                    int slots = Math.Min(l.ElementType.Size, l.HeadData.Length) / Layout.WordBytes;
+                    for (int slot = 0; slot < slots; slot++)
+                        if (Layout.IsPointerSlot(l.ElementType, slot))
+                            yield return Layout.ReadHandle(l.HeadData, slot * Layout.WordBytes);
+                }
                 break;
             case DisImage i when i.Display is not null:
                 yield return i.Display.Handle;
@@ -240,22 +271,22 @@ public sealed class DisHeap
     public void SetReal(DisAdt adt, int byteOffset, double value) => Layout.WriteReal(adt.Data, byteOffset, value);
 
     public DisHeapObject? GetArrayPointer(DisArray array, int index, int slotOffset)
-        => Resolve(Layout.ReadHandle(array.Data, index * array.ElementType.Size + slotOffset));
+        => Resolve(Layout.ReadHandle(array.Data, array.Offset + index * array.ElementType.Size + slotOffset));
 
     public void SetArrayPointer(DisArray array, int index, int slotOffset, DisHeapObject? value)
-        => Layout.WriteHandle(array.Data, index * array.ElementType.Size + slotOffset, value?.Handle ?? -1);
+        => Layout.WriteHandle(array.Data, array.Offset + index * array.ElementType.Size + slotOffset, value?.Handle ?? -1);
 
     public int GetArrayWord(DisArray array, int index, int slotOffset)
-        => Layout.ReadWord(array.Data, index * array.ElementType.Size + slotOffset);
+        => Layout.ReadWord(array.Data, array.Offset + index * array.ElementType.Size + slotOffset);
 
     public void SetArrayWord(DisArray array, int index, int slotOffset, int value)
-        => Layout.WriteWord(array.Data, index * array.ElementType.Size + slotOffset, value);
+        => Layout.WriteWord(array.Data, array.Offset + index * array.ElementType.Size + slotOffset, value);
 
     public byte GetArrayByte(DisArray array, int index)
-        => Layout.ReadByte(array.Data, index * array.ElementType.Size);
+        => Layout.ReadByte(array.Data, array.Offset + index * array.ElementType.Size);
 
     public void SetArrayByte(DisArray array, int index, byte value)
-        => Layout.WriteByte(array.Data, index * array.ElementType.Size, value);
+        => Layout.WriteByte(array.Data, array.Offset + index * array.ElementType.Size, value);
 
     private T Add<T>(T obj, int bytes) where T : DisHeapObject
     {

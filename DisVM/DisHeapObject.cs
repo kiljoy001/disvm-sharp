@@ -34,6 +34,9 @@ public sealed class DisArray : DisHeapObject
     public int Length { get; }
     public byte[] Data { get; }
 
+    /// <summary>Byte offset into Data; non-zero for a slice (xec.c slicea).</summary>
+    public int Offset { get; internal set; }
+
     /// <summary>Set when this array is a slice of another array (xec.c slicea).</summary>
     public DisArray? Root { get; internal set; }
 }
@@ -54,6 +57,9 @@ public sealed class DisList : DisHeapObject
     public DisValue Head { get; }
     public DisList? Tail { get; }
     public DisTypeDescriptor? ElementType { get; }
+
+    /// <summary>Raw head bytes for consm/consmp; Head is Nil when this is set.</summary>
+    public byte[]? HeadData { get; internal set; }
 }
 
 /// <summary>An allocated instance of a module heap type (ref adt / module data).</summary>
@@ -100,7 +106,8 @@ public sealed class DisModuleRef : DisHeapObject
 public sealed class DisFd : DisHeapObject
 {
     internal DisFd(int fd, bool readable, bool writable,
-        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null)
+        Stream? stream = null, TextWriter? writer = null, P9File? p9 = null,
+        DirectoryInfo? directory = null)
     {
         Fd = fd;
         Readable = readable;
@@ -108,6 +115,7 @@ public sealed class DisFd : DisHeapObject
         Stream = stream;
         Writer = writer;
         P9 = p9;
+        Directory = directory;
     }
 
     public int Fd { get; }
@@ -116,4 +124,10 @@ public sealed class DisFd : DisHeapObject
     public Stream? Stream { get; }
     public TextWriter? Writer { get; }
     public P9File? P9 { get; }
+
+    /// <summary>Host directory for a descriptor opened with Sys->open on a directory.</summary>
+    public DirectoryInfo? Directory { get; }
+
+    /// <summary>Next entry for host directory reads.</summary>
+    public long DirectoryOffset { get; set; }
 }

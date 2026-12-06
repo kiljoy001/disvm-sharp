@@ -703,6 +703,16 @@ public sealed class DisVm
         return addr;
     }
 
+    /// <summary>
+    /// Buffer and offset of the caller's return slot, for native functions
+    /// that return a structured value (Sys->stat's Dir).
+    /// </summary>
+    public (byte[] Buffer, int Offset) ReturnStorage(DisFrame frame)
+    {
+        var a = ReturnAddress(frame);
+        return (a.Buffer!, a.Offset);
+    }
+
     /// <summary>Write a native function's word result through its return address.</summary>
     public void SetReturnWord(DisFrame frame, int value) => Layout.WriteWord(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
 

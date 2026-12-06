@@ -106,6 +106,34 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "dirstat32.dis")]
+    [InlineData(WordSize.Bits64, "dirstat64.dis")]
+    public void Dirread_stat_and_bind_use_the_sandbox(WordSize wordSize, string fixture)
+    {
+        string root = Directory.CreateTempSubdirectory("disvm-dirstat-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "hello.txt"), "hello");
+            Directory.CreateDirectory(Path.Combine(root, "sub"));
+            File.WriteAllText(Path.Combine(root, "sub", "inner.txt"), "inner");
+
+            var output = new StringWriter();
+            var vm = new DisVm(wordSize, output);
+            vm.RegisterNativeModule(SysNative.Create(output, root));
+
+            var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+            var result = vm.Run(module, 100_000, new[] { "dirstat" });
+
+            Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+            Assert.Equal("dirstat-ok\n", output.ToString());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "crypttest32.dis")]
     [InlineData(WordSize.Bits64, "crypttest64.dis")]
     public void Crypt_module_hashes_and_rc4s(WordSize wordSize, string fixture)

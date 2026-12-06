@@ -51,10 +51,11 @@ public static class SysNative
             .Export("tokenize", 0x57338f20, sys.Tokenize)
             .Export("stat", 0x319328dd, sys.Stat)
             .Export("fstat", unchecked((int)0xda4499c2), sys.Stat)
-            .Export("bind", 0x66326d91, sys.Namespace)
+            .Export("dirread", 0x72210d71, sys.Dirread)
+            .Export("bind", 0x66326d91, sys.Bind)
             .Export("mount", 0x74c17b3a, sys.Namespace)
             .Export("export", 0x6fc6dc03, sys.Namespace)
-            .Export("unmount", 0x21e337e3, sys.Namespace)
+            .Export("unmount", 0x21e337e3, sys.Unmount)
             .Export("wstat", 0x56b02096, sys.Namespace)
             .Export("fwstat", 0x50a6c7e0, sys.Namespace)
             .Export("stream", unchecked((int)0xb9e8f9ea), sys.Namespace)
@@ -77,6 +78,7 @@ public static class SysNative
         private readonly string _root;
         private readonly Stream _stdin;
         private readonly Dictionary<int, DisFd> _fds = new();
+        private readonly List<(string From, string To, int Flags)> _binds = [];
         private int _nextFd = 3;
 
         public SysState(TextWriter output, string root, Stream stdin)
@@ -86,9 +88,23 @@ public static class SysNative
             _stdin = stdin;
         }
 
+        private string ResolveBind(string path)
+        {
+            foreach (var bind in _binds)
+            {
+                if (bind.To == "/" || path == bind.To || path.StartsWith(bind.To + "/", StringComparison.Ordinal))
+                {
+                    string rest = path.Length == bind.To.Length ? "" : path[bind.To.Length..];
+                    return bind.From.TrimEnd('/') + rest;
+                }
+            }
+
+            return path;
+        }
+
         private string HostPath(string sandboxPath)
         {
-            string p = sandboxPath.Replace('\\', '/');
+            string p = ResolveBind(sandboxPath).Replace('\\', '/');
             while (p.StartsWith('/')) p = p[1..];
             var full = Path.GetFullPath(Path.Combine(_root, p));
             if (!full.StartsWith(_root, StringComparison.Ordinal))
@@ -181,6 +197,22 @@ public static class SysNative
                     return;
                 }
                 var host = HostPath(path);
+                if (Directory.Exists(host))
+                {
+                    if ((mode & 3) != OREAD)
+                    {
+                        vm.LastError = $"{path}: is a directory";
+                        vm.SetReturnHandle(frame, -1);
+                        return;
+                    }
+
+                    var dirFd = vm.Heap.NewFd(_nextFd++, true, false, directory: new DirectoryInfo(host));
+                    _fds[dirFd.Fd] = dirFd;
+                    vm.SetReturnHandle(frame, dirFd.Handle);
+                    vm.LastError = "";
+                    return;
+                }
+
                 var access = (mode & 3) switch
                 {
                     OWRITE => FileAccess.Write,
@@ -241,7 +273,7 @@ public static class SysNative
 
         public void Read(DisVm vm, DisFrame frame)
         {
-            if (vm.ReadArgRef(frame, 0) is not DisFd fd)
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd || fd.Directory is not null)
             {
                 vm.SetReturnWord(frame, -1);
                 return;
@@ -366,7 +398,41 @@ public static class SysNative
         }
 
         public void Chdir(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
-        public void Namespace(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
+
+        public void Namespace(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, -1);
+
+        public void Bind(DisVm vm, DisFrame frame)
+        {
+            string from = vm.ReadArgString(frame, 0) ?? "";
+            string to = vm.ReadArgString(frame, 1) ?? "";
+            int flags = vm.ReadArgWord(frame, 2);
+            if (from.Length == 0 || to.Length == 0)
+            {
+                vm.LastError = "bind: empty path";
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            if ((flags & 3) == 0)
+                _binds.RemoveAll(b => b.To == to);
+            var entry = (from, to.TrimEnd('/') is { Length: > 0 } t ? t : "/", flags);
+            if ((flags & 3) == 2)
+                _binds.Add(entry);
+            else
+                _binds.Insert(0, entry);
+            vm.LastError = "";
+            vm.SetReturnWord(frame, 0);
+        }
+
+        public void Unmount(DisVm vm, DisFrame frame)
+        {
+            string from = vm.ReadArgString(frame, 0) ?? "";
+            string to = vm.ReadArgString(frame, 1) ?? "";
+            int removed = _binds.RemoveAll(b =>
+                (from.Length == 0 || b.From == from) &&
+                (to.Length == 0 || b.To == to));
+            vm.SetReturnWord(frame, removed > 0 ? 0 : -1);
+        }
 
         public void Remove(DisVm vm, DisFrame frame)
         {
@@ -390,7 +456,212 @@ public static class SysNative
             vm.SetReturnTwoHandles(frame, parts.Length, list?.Handle ?? -1);
         }
 
-        public void Stat(DisVm vm, DisFrame frame) => vm.SetReturnHandle(frame, -1);
+        public void Stat(DisVm vm, DisFrame frame)
+        {
+            var (buffer, offset) = vm.ReturnStorage(frame);
+            int w = vm.Layout.WordBytes;
+            vm.Layout.WriteWord(buffer, offset, -1);
+            try
+            {
+                DirEntry? entry = vm.ReadArgRef(frame, 0) switch
+                {
+                    DisFd fd when fd.Directory is { } dir => FromHost(dir.FullName, dir, "."),
+                    DisFd { P9: { } p9 } => FromP9(p9.Stat()),
+                    DisFd fd => FromHost($"/fd/{fd.Fd}", new FileInfo($"/proc/{Environment.ProcessId}/fd/{fd.Fd}"), $"/fd/{fd.Fd}"),
+                    _ => StatPath(vm, vm.ReadArgString(frame, 0) ?? ""),
+                };
+                if (entry is null)
+                    return;
+                // Dir is 8-byte aligned, so a 32-bit tuple's t1 starts at 8,
+                // not at the word after t0 (interp.h Sys_Dir align).
+                int dirOffset = (offset + w + 7) & ~7;
+                WriteDir(vm, buffer, dirOffset, entry);
+                vm.Layout.WriteWord(buffer, offset, 0);
+                vm.LastError = "";
+            }
+            catch (Exception e)
+            {
+                vm.LastError = e.Message;
+            }
+        }
+
+        private DirEntry? StatPath(DisVm vm, string path)
+        {
+            if (vm.FindMount(path) is { } mount)
+                return FromP9(mount.Stat(path));
+            string host = HostPath(path);
+            if (Directory.Exists(host))
+                return FromHost(host, new DirectoryInfo(host), Path.GetFileName(host.TrimEnd('/')) is { Length: > 0 } n ? n : "/");
+            if (File.Exists(host))
+                return FromHost(host, new FileInfo(host), Path.GetFileName(host));
+            throw new FileNotFoundException($"{path}: does not exist");
+        }
+
+        public void Dirread(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd)
+            {
+                CompleteDirread(vm, frame, []);
+                return;
+            }
+
+            if (fd.P9 is { } p9)
+            {
+                var task = p9.ReaddirAsync();
+                vm.BlockCurrentOn(task, () =>
+                {
+                    try
+                    {
+                        CompleteDirread(vm, frame, task.GetAwaiter().GetResult().Select(FromP9).ToList());
+                    }
+                    catch (Exception e)
+                    {
+                        vm.LastError = e.Message;
+                        CompleteDirread(vm, frame, []);
+                    }
+                });
+                return;
+            }
+
+            if (fd.Directory is { } dir)
+            {
+                try
+                {
+                    var entries = HostEntries(dir).Skip((int)fd.DirectoryOffset).ToList();
+                    fd.DirectoryOffset += entries.Count;
+                    CompleteDirread(vm, frame, entries);
+                }
+                catch (Exception e)
+                {
+                    vm.LastError = e.Message;
+                    CompleteDirread(vm, frame, []);
+                }
+
+                return;
+            }
+
+            CompleteDirread(vm, frame, []);
+        }
+
+        private IEnumerable<DirEntry> HostEntries(DirectoryInfo dir)
+        {
+            DirEntry self = FromHost(dir.FullName, dir, ".");
+            yield return self;
+            DirectoryInfo? parent = dir.Parent;
+            yield return parent is null ? self : FromHost(parent.FullName, parent, "..");
+
+            foreach (FileSystemInfo info in dir.EnumerateFileSystemInfos().OrderBy(i => i.Name, StringComparer.Ordinal))
+            {
+                yield return info is DirectoryInfo d
+                    ? FromHost(d.FullName, d, d.Name)
+                    : FromHost(info.FullName, info, info.Name);
+            }
+        }
+
+        private void CompleteDirread(DisVm vm, DisFrame frame, IReadOnlyList<DirEntry> entries)
+        {
+            var (buffer, offset) = vm.ReturnStorage(frame);
+            int w = vm.Layout.WordBytes;
+            vm.Layout.WriteWord(buffer, offset, entries.Count);
+            if (entries.Count == 0)
+            {
+                vm.Layout.WriteHandle(buffer, offset + w, -1);
+                return;
+            }
+
+            int size = DirSize(w);
+            var type = new DisTypeDescriptor { Id = -1, Size = size, PointerMap = [0xf0], FileOffset = 0 };
+            DisArray array = vm.Heap.AllocateArray(type, entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+                WriteDir(vm, array.Data, i * size, entries[i]);
+            vm.Layout.WriteHandle(buffer, offset + w, array.Handle);
+        }
+
+        private static int DirSize(int w) => w == 8 ? 104 : 64;
+
+        private static DirEntry FromHost(string path, FileSystemInfo info, string name)
+        {
+            bool isDir = info is DirectoryInfo;
+            long seconds = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeSeconds();
+            ulong qid = 14695981039346656037UL;
+            foreach (char c in path)
+            {
+                qid ^= c;
+                qid *= 1099511628211UL;
+            }
+
+            return new DirEntry(
+                name,
+                Environment.UserName,
+                Environment.UserName,
+                Environment.UserName,
+                qid,
+                (uint)seconds,
+                isDir ? 0x80u : 0u,
+                isDir ? 0x800001ffu : 0x1a4u,
+                (uint)seconds,
+                (uint)seconds,
+                isDir ? 0UL : (ulong)((FileInfo)info).Length,
+                0,
+                0);
+        }
+
+        private static DirEntry FromP9(NinePSharp.Messages.Stat stat)
+            => new(
+                stat.Name,
+                stat.Uid,
+                stat.Gid,
+                stat.Muid,
+                stat.Qid.Path,
+                stat.Qid.Version,
+                (uint)stat.Qid.Type,
+                stat.Mode,
+                stat.Atime,
+                stat.Mtime,
+                stat.Length,
+                stat.Type,
+                stat.Dev);
+
+        private static void WriteDir(DisVm vm, byte[] buffer, int at, DirEntry d)
+        {
+            int w = vm.Layout.WordBytes;
+            if (w == 8)
+            {
+                vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(d.Name).Handle);
+                vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(d.Uid).Handle);
+                vm.Layout.WriteHandle(buffer, at + 16, vm.Heap.NewString(d.Gid).Handle);
+                vm.Layout.WriteHandle(buffer, at + 24, vm.Heap.NewString(d.Muid).Handle);
+                vm.Layout.WriteBig(buffer, at + 32, (long)d.QidPath);
+                vm.Layout.WriteWord(buffer, at + 40, (int)d.QidVers);
+                vm.Layout.WriteWord(buffer, at + 48, (int)d.QidType);
+                vm.Layout.WriteWord(buffer, at + 56, (int)d.Mode);
+                vm.Layout.WriteWord(buffer, at + 64, (int)d.Atime);
+                vm.Layout.WriteWord(buffer, at + 72, (int)d.Mtime);
+                vm.Layout.WriteBig(buffer, at + 80, (long)d.Length);
+                vm.Layout.WriteWord(buffer, at + 88, (int)d.Type);
+                vm.Layout.WriteWord(buffer, at + 96, (int)d.Dev);
+                return;
+            }
+
+            vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(d.Name).Handle);
+            vm.Layout.WriteHandle(buffer, at + 4, vm.Heap.NewString(d.Uid).Handle);
+            vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(d.Gid).Handle);
+            vm.Layout.WriteHandle(buffer, at + 12, vm.Heap.NewString(d.Muid).Handle);
+            vm.Layout.WriteBig(buffer, at + 16, (long)d.QidPath);
+            vm.Layout.WriteWord(buffer, at + 24, (int)d.QidVers);
+            vm.Layout.WriteWord(buffer, at + 28, (int)d.QidType);
+            vm.Layout.WriteWord(buffer, at + 32, (int)d.Mode);
+            vm.Layout.WriteWord(buffer, at + 36, (int)d.Atime);
+            vm.Layout.WriteWord(buffer, at + 40, (int)d.Mtime);
+            vm.Layout.WriteBig(buffer, at + 48, (long)d.Length);
+            vm.Layout.WriteWord(buffer, at + 56, (int)d.Type);
+            vm.Layout.WriteWord(buffer, at + 60, (int)d.Dev);
+        }
+
+        private sealed record DirEntry(
+            string Name, string Uid, string Gid, string Muid,
+            ulong QidPath, uint QidVers, uint QidType,
+            uint Mode, uint Atime, uint Mtime, ulong Length, uint Type, uint Dev);
 
 
         public void Fd2Path(DisVm vm, DisFrame frame)
