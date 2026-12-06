@@ -56,6 +56,22 @@ public class SysTests
         Assert.Equal("hello world\n", output.ToString());
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32, "pipewrite32.dis")]
+    [InlineData(WordSize.Bits64, "pipewrite64.dis")]
+    public void Pipe_write_and_readn_cross_the_native_pipe(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "pipewrite" });
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("pipe-ok\n", output.ToString());
+    }
+
     [Fact]
     public void Unhandled_fail_raise_sets_host_exit_status()
     {

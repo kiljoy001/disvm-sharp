@@ -1,4 +1,5 @@
 using System.Text;
+using System.IO.Pipelines;
 
 namespace DisVM;
 
@@ -60,6 +61,10 @@ public static class SysNative
             .Export("fd2path", 0x749c6042, sys.Fd2Path)
             .Export("utfbytes", 0x1d4a1f4, sys.UtfBytes)
             .Export("pread", 0x9d8aac6, sys.Pread)
+            .Export("pipe", 0x1f2c52ea, sys.Pipe)
+            .Export("pwrite", 0x9d8aac6, sys.Pwrite)
+            .Export("readn", 0x7cfef557, sys.Readn)
+            .Export("werrstr", unchecked((int)0xc6935858), sys.Werrstr)
             // close/exit are host extensions: purgatorio-64/module/sys.m has
             // neither; real Limbo reports status with raise "fail:...".
             .Export("close", sys.Close)
@@ -116,6 +121,17 @@ public static class SysNative
             var fd = vm.ReadArgRef(frame, 0) as DisFd
                 ?? throw new DisRuntimeException("Sys->fprint: bad fd");
             string s = Format(vm, frame, vm.ReadArgString(frame, 1) ?? "", 2);
+            if (fd.P9 is { } p9)
+            {
+                var bytes = Encoding.UTF8.GetBytes(s);
+                var task = p9.WriteAsync(bytes);
+                vm.BlockCurrentOn(task, () =>
+                {
+                    try { vm.SetReturnWord(frame, task.GetAwaiter().GetResult()); }
+                    catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
+                });
+                return;
+            }
             if (fd.Writer is not null)
                 fd.Writer.Write(s);
             else if (fd.Stream is not null)
@@ -371,7 +387,7 @@ public static class SysNative
                 var str = vm.Heap.NewString(parts[i]);
                 list = vm.Heap.Cons(DisValue.FromString(str), list);
             }
-            vm.SetReturnTwoHandles(frame, 0, list?.Handle ?? -1);
+            vm.SetReturnTwoHandles(frame, parts.Length, list?.Handle ?? -1);
         }
 
         public void Stat(DisVm vm, DisFrame frame) => vm.SetReturnHandle(frame, -1);
@@ -417,6 +433,118 @@ public static class SysNative
         public void Werrstr(DisVm vm, DisFrame frame)
         {
             vm.LastError = vm.ReadArgString(frame, 0) ?? "";
+            vm.SetReturnWord(frame, 0);
+        }
+
+        public void Pwrite(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd ||
+                vm.ReadArgRef(frame, 1) is not DisArray a)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            int n = vm.ReadArgWord(frame, 2);
+            if (n < 0 || n > a.Length) n = a.Length;
+            long off = vm.ReadArgBig(frame, 3);
+            var chunk = new byte[n];
+            Array.Copy(a.Data, chunk, n);
+            if (fd.P9 is { } p9)
+            {
+                var task = p9.Client.WriteAsync(p9.Fid, (ulong)Math.Max(0, off), chunk);
+                vm.BlockCurrentOn(task, () =>
+                {
+                    try { vm.SetReturnWord(frame, (int)task.GetAwaiter().GetResult().Count); }
+                    catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
+                });
+                return;
+            }
+
+            if (fd.Stream is null)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            long save = fd.Stream.CanSeek ? fd.Stream.Position : 0;
+            if (fd.Stream.CanSeek) fd.Stream.Position = off;
+            fd.Stream.Write(chunk, 0, n);
+            fd.Stream.Flush();
+            if (fd.Stream.CanSeek) fd.Stream.Position = save;
+            vm.SetReturnWord(frame, n);
+        }
+
+        public void Readn(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisFd fd ||
+                vm.ReadArgRef(frame, 1) is not DisArray a)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            int n = vm.ReadArgWord(frame, 2);
+            if (n < 0 || n > a.Length) n = a.Length;
+            if (fd.P9 is { } p9)
+            {
+                var task = ReadnAsync(p9, a.Data, n);
+                vm.BlockCurrentOn(task, () =>
+                {
+                    try { vm.SetReturnWord(frame, task.GetAwaiter().GetResult()); }
+                    catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
+                });
+                return;
+            }
+
+            if (fd.Stream is null)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            int total = 0;
+            while (total < n)
+            {
+                int got = fd.Stream.Read(a.Data, total, n - total);
+                if (got <= 0) break;
+                total += got;
+            }
+
+            vm.SetReturnWord(frame, total);
+        }
+
+        private static async Task<int> ReadnAsync(P9File file, byte[] buffer, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                byte[] data = await file.ReadAsync(count - total);
+                if (data.Length == 0) break;
+                Array.Copy(data, 0, buffer, total, data.Length);
+                total += data.Length;
+            }
+
+            return total;
+        }
+
+        public void Pipe(DisVm vm, DisFrame frame)
+        {
+            if (vm.ReadArgRef(frame, 0) is not DisArray fds || fds.Length < 2)
+            {
+                vm.SetReturnWord(frame, -1);
+                return;
+            }
+
+            var pipe = new Pipe(new PipeOptions(useSynchronizationContext: false));
+            Stream read = pipe.Reader.AsStream();
+            Stream write = pipe.Writer.AsStream();
+            DisFd reader = vm.Heap.NewFd(_nextFd++, true, false, stream: read);
+            DisFd writer = vm.Heap.NewFd(_nextFd++, false, true, stream: write);
+            _fds[reader.Fd] = reader;
+            _fds[writer.Fd] = writer;
+            vm.Layout.WriteHandle(fds.Data, fds.Offset, reader.Handle);
+            vm.Layout.WriteHandle(fds.Data, fds.Offset + vm.Layout.WordBytes, writer.Handle);
             vm.SetReturnWord(frame, 0);
         }
 

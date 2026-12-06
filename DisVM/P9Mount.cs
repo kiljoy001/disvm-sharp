@@ -31,7 +31,7 @@ public sealed class P9Mount
     {
         var p = prefix.TrimEnd('/');
         if (p.Length == 0) p = "/";
-        await client.VersionAsync();
+        await client.VersionAsync(version: "9P2000");
         uint fid = client.GetNextFid();
         await client.AttachAsync(fid, NinePConstants.NoFid, "root", "/");
         return new P9Mount(p, client, fid);

@@ -535,9 +535,10 @@ of the source and default to
 `/dom/html/body/div[1]/span[1]/text` and
 `/dom/html/body/div[1]/button[1]/event`.
 
-v1 gaps: no `Rstat`/`Rreaddir`/`Tremove`/`Twstat`, no 9P2000.L extensions or
-auth, one attached root per mount, and `Sys->close` clunks the 9P fid only for
-explicitly closed fds.
+v1 gaps: no `Rstat`/`Rreaddir`/`Tremove`/`Twstat`, and no auth. 9P2000.L
+extensions are deliberately out of scope: DisVM targets 9P2000, as Inferno and
+9front do, not the Linux dialect.  One attached root per mount remains, and
+`Sys->close` clunks the 9P fid only for explicitly closed fds.
 
 ## 16. Direction and compatibility sweep
 
