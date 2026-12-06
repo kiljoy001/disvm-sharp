@@ -106,6 +106,23 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "iptest32.dis")]
+    [InlineData(WordSize.Bits64, "iptest64.dis")]
+    public void IPints_module_carries_big_integers(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(IPintsNative.Create());
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "iptest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("ip-ok\n", output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "exctest32.dis")]
     [InlineData(WordSize.Bits64, "exctest64.dis")]
     public void Exception_handler_catches_the_named_string(WordSize wordSize, string fixture)
