@@ -33,7 +33,11 @@ public sealed class DisVm
     private DisModule? _module;
     private byte[] _mp = Array.Empty<byte>();
     private DisFrame? _frame;
-    private int _nextFrame;
+    // Frame handles must not collide with heap handles (which grow from 0)
+    // or with encoded LEA addresses (0x10000000): Indirect() uses the number
+    // to decide which store a pointer refers to.
+    private const int FirstFrameHandle = 0x20000000;
+    private int _nextFrame = FirstFrameHandle;
     private int _nextPid;
     private int _pc;
     private long _budget;
@@ -92,6 +96,17 @@ public sealed class DisVm
     /// <summary>Makes an already-loaded module available to ILOAD by name.</summary>
     public void RegisterModule(DisModule module) => _modules[module.Name] = module;
 
+    /// <summary>
+    /// Makes a module available under an extra alias.  Limbo compilers that
+    /// import by PATH (e.g. <c>/dis/lib/vault/data.dis</c>) put that string in
+    /// the ILOAD operand instead of the module name.
+    /// </summary>
+    public void RegisterModule(string alias, DisModule module)
+    {
+        _modules[alias] = module;
+        _modules[module.Name] = module;
+    }
+
     /// <summary>Makes a native module available to ILOAD by name (e.g. SysNative.Create).</summary>
     public void RegisterNativeModule(DisNativeModule module) => _natives[module.Name] = module;
 
@@ -130,7 +145,7 @@ public sealed class DisVm
         _faults.Clear();
         _pendingIo.Clear();
         _processes.Clear();
-        _nextFrame = 0;
+        _nextFrame = FirstFrameHandle;
         _nextPid = 0;
         _executed = 0;
         _budget = instructionBudget;
@@ -284,7 +299,7 @@ public sealed class DisVm
         _faults.Clear();
         _pendingIo.Clear();
         _processes.Clear();
-        _nextFrame = 0;
+        _nextFrame = FirstFrameHandle;
         _nextPid = 0;
         _executed = 0;
         _budget = instructionBudget;
@@ -1051,7 +1066,7 @@ public sealed class DisVm
             ?? throw new DisRuntimeException($"stale heap handle {handle}");
         return obj switch
         {
-            DisArray a => new Addr(a.Data, displacement),
+            DisArray a => new Addr(a.Data, a.Offset + displacement),
             DisAdt d => new Addr(d.Data, displacement),
             _ => throw new DisRuntimeException($"indirect addressing requires array/adt (got {obj.GetType().Name} at pc {_pc - 1})"),
         };
@@ -1073,17 +1088,34 @@ public sealed class DisVm
     private short RdS(Addr a) => BitConverter.ToInt16(a.Buffer!, a.Offset);
     private void WrS(Addr a, short v) => BitConverter.TryWriteBytes(a.Buffer!.AsSpan(a.Offset), v);
 
+    // The frame's compiler temps: xec.c's Stmp at NREG words and Dtmp at NREG+2.
+    private int TempWord(int slot) => Layout.ReadWord(FrameData, slot * Layout.WordBytes);
+    private static int ShiftWord(long value, int amount)
+        => amount >= 0 ? unchecked((int)(value << amount)) : unchecked((int)(value >> -amount));
+
+    private DisList? TailOf(Addr destination)
+    {
+        int h = RdP(destination);
+        return h < 0 ? null : Heap.Resolve(h) as DisList;
+    }
+
     private DisList ListOf(Addr a)
     {
         int h = RdP(a);
         if (Heap.Resolve(h) is not DisList l)
-            throw new DisRuntimeException("list operand is not a list");
+            throw new DisRuntimeException(
+                $"list operand is not a list (handle {h}, " +
+                $"{Heap.Resolve(h)?.GetType().Name ?? "nil"}, pc {_pc - 1}, {_module?.Name})");
         return l;
     }
+
+    private static readonly DisString EmptyString = new(Array.Empty<byte>());
 
     private DisString Str(Addr a)
     {
         int h = RdP(a);
+        // A nil string is compared as the empty string (string.c stringcmp).
+        if (h == -1) return EmptyString;
         if (Heap.Resolve(h) is not DisString s)
             throw new DisRuntimeException(
                 $"string operand is not a string (handle {h}, {Heap.Resolve(h)?.GetType().Name ?? "nil"})");
@@ -1109,8 +1141,27 @@ public sealed class DisVm
             case Opcode.IMOVP: WrP(Destination(inst), RdP(Source(inst))); return;
             case Opcode.IMOVM:
             {
-                var s = Source(inst); var d = Destination(inst);
-                Array.Copy(s.Buffer!, s.Offset, d.Buffer!, d.Offset, RdW(Middle(inst)));
+                int n = RdW(Middle(inst));
+                var src = Source(inst);
+                var dst = Destination(inst);
+                if (n < 0 || src.Buffer is null || dst.Buffer is null ||
+                    src.Offset + n > src.Buffer.Length || dst.Offset + n > dst.Buffer.Length)
+                    throw new DisRuntimeException("MOVM out of bounds");
+                Array.Copy(src.Buffer, src.Offset, dst.Buffer, dst.Offset, n);
+                return;
+            }
+            case Opcode.IMOVMP:
+            {
+                int ti = RdW(Middle(inst));
+                var t = _frame!.Module.GetType(ti)
+                    ?? throw new DisRuntimeException($"MOVMP unknown type {ti}");
+                var src = Source(inst);
+                var dst = Destination(inst);
+                if (src.Buffer is null || dst.Buffer is null ||
+                    src.Offset + t.Size > src.Buffer.Length ||
+                    dst.Offset + t.Size > dst.Buffer.Length)
+                    throw new DisRuntimeException("MOVMP out of bounds");
+                Array.Copy(src.Buffer, src.Offset, dst.Buffer, dst.Offset, t.Size);
                 return;
             }
 
@@ -1193,6 +1244,193 @@ public sealed class DisVm
                 WrL(Destination(inst), (long)((ulong)RdL(Middle(inst)) >> (RdW(Source(inst)) & 63))); return;
 
             case Opcode.INEGF: WrF(Destination(inst), -RdF(Source(inst))); return;
+
+            case Opcode.ISHRB: WrB(Destination(inst), (byte)(RdB(Middle(inst)) >> (RdW(Source(inst)) & 7))); return;
+            case Opcode.IMULX:
+            {
+                int p = TempWord(7);
+                long r = (long)RdW(Middle(inst)) * RdW(Source(inst));
+                WrW(Destination(inst), ShiftWord(r, p));
+                return;
+            }
+
+            case Opcode.IDIVX:
+            {
+                int p = TempWord(7);
+                long n = (long)RdW(Middle(inst));
+                n = p >= 0 ? n << p : n >> -p;
+                WrW(Destination(inst), (int)(n / RdW(Source(inst))));
+                return;
+            }
+
+            case Opcode.ICVTXX:
+            {
+                int p = RdW(Middle(inst));
+                WrW(Destination(inst), ShiftWord((long)RdW(Source(inst)), p));
+                return;
+            }
+
+            case Opcode.IMULX0:
+            {
+                int x = RdW(Middle(inst)), y = RdW(Source(inst));
+                int p = TempWord(7), a = TempWord(5);
+                if (x == 0 || y == 0) { WrW(Destination(inst), 0); return; }
+                long r = (long)x * y;
+                r = p >= 0 ? r << p : r >> -p;
+                WrW(Destination(inst), (int)(r / a));
+                return;
+            }
+
+            case Opcode.IDIVX0:
+            {
+                int x = RdW(Middle(inst)), y = RdW(Source(inst));
+                int p = TempWord(7), b = TempWord(5);
+                if (x == 0) { WrW(Destination(inst), 0); return; }
+                long n = (long)b * x;
+                n = p >= 0 ? n << p : n >> -p;
+                WrW(Destination(inst), (int)(n / y));
+                return;
+            }
+
+            case Opcode.ICVTXX0:
+            {
+                int x = RdW(Source(inst));
+                int p = RdW(Middle(inst)), a = TempWord(5);
+                if (x == 0) { WrW(Destination(inst), 0); return; }
+                WrW(Destination(inst), (int)(ShiftWord(x, p) / a));
+                return;
+            }
+
+            case Opcode.IMULX1:
+            {
+                int x = RdW(Middle(inst)), y = RdW(Source(inst));
+                int p = TempWord(7), a = TempWord(5);
+                if (x == 0 || y == 0) { WrW(Destination(inst), 0); return; }
+                bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
+                p >>= 2;
+                long v = 0, w = 0;
+                if (vnz)
+                {
+                    v = a - 1;
+                    if (((x >= 0) != (y >= 0))) v = -v;
+                }
+
+                if (wnz && ((!vnz && ((x > 0) != (y > 0))) || (vnz && ((x > 0) == (y > 0)))))
+                    w = (1L << -p) - 1;
+                long r = (long)x * y + w;
+                r = p >= 0 ? r << p : r >> -p;
+                r += v;
+                WrW(Destination(inst), (int)(r / a));
+                return;
+            }
+
+            case Opcode.IDIVX1:
+            {
+                int x = RdW(Middle(inst)), y = RdW(Source(inst));
+                int p = TempWord(7), b = TempWord(5);
+                if (x == 0) { WrW(Destination(inst), 0); return; }
+                bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
+                p >>= 2;
+                long v = 0, w = 0;
+                if (vnz)
+                {
+                    v = 1;
+                    if ((x >= 0) != (y >= 0)) v = -v;
+                }
+
+                if (wnz && x <= 0) w = (1L << -p) - 1;
+                long s = (long)b * x + w;
+                s = p >= 0 ? s << p : s >> -p;
+                WrW(Destination(inst), (int)(s / y) + (int)v);
+                return;
+            }
+
+            case Opcode.ICVTXX1:
+            {
+                int x = RdW(Source(inst));
+                int p = RdW(Middle(inst)), a = TempWord(5);
+                if (x == 0) { WrW(Destination(inst), 0); return; }
+                bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
+                p >>= 2;
+                long v = 0, w = 0;
+                if (vnz)
+                {
+                    v = a - 1;
+                    if (x < 0) v = -v;
+                }
+
+                if (wnz && ((!vnz && x < 0) || (vnz && x > 0))) w = (1L << -p) - 1;
+                long r = x + w;
+                r = p >= 0 ? r << p : r >> -p;
+                r += v;
+                WrW(Destination(inst), (int)(r / a));
+                return;
+            }
+
+            case Opcode.ICVTFX:
+            {
+                double v = RdF(Source(inst)) * RdF(Middle(inst));
+                WrW(Destination(inst), (int)(v < 0 ? v - 0.5 : v + 0.5));
+                return;
+            }
+
+            case Opcode.ICVTXF:
+                WrF(Destination(inst), RdW(Source(inst)) * RdF(Middle(inst)));
+                return;
+
+            case Opcode.IEXPW:
+            {
+                int x = RdW(Middle(inst)), n = RdW(Source(inst));
+                bool inv = n < 0;
+                if (inv) n = -n;
+                int r = 1;
+                while (true)
+                {
+                    if ((n & 1) != 0) r *= x;
+                    if ((n >>= 1) == 0) break;
+                    x *= x;
+                }
+
+                WrW(Destination(inst), inv ? 1 / r : r);
+                return;
+            }
+
+            case Opcode.IEXPL:
+            {
+                long x = RdL(Middle(inst));
+                int n = RdW(Source(inst));
+                bool inv = n < 0;
+                if (inv) n = -n;
+                long r = 1;
+                while (true)
+                {
+                    if ((n & 1) != 0) r *= x;
+                    if ((n >>= 1) == 0) break;
+                    x *= x;
+                }
+
+                WrL(Destination(inst), inv ? 1 / r : r);
+                return;
+            }
+
+            case Opcode.IEXPF:
+            {
+                double x = RdF(Middle(inst));
+                int n = RdW(Source(inst));
+                bool inv = n < 0;
+                if (inv) n = -n;
+                double r = 1;
+                while (true)
+                {
+                    if ((n & 1) != 0) r *= x;
+                    if ((n >>= 1) == 0) break;
+                    x *= x;
+                }
+
+                WrF(Destination(inst), inv ? 1 / r : r);
+                return;
+            }
+
 
             // conversions: xec.c:47-52, 121-147
             case Opcode.ICVTBW: WrW(Destination(inst), RdB(Source(inst))); return;
@@ -1292,6 +1530,70 @@ public sealed class DisVm
             case Opcode.IMFRAME: MakeModuleFrame(inst); return;
             case Opcode.IMCALL: ModuleCall(inst); return;
 
+            // arrays and strings: xec.c slicea/slicela, string.c slicec
+            case Opcode.ISLICEA:
+            {
+                int end = RdW(Middle(inst));
+                int start = RdW(Source(inst));
+                int h = RdP(Destination(inst));
+                var source = h < 0 ? null : Heap.Resolve(h) as DisArray;
+                int n = end - start;
+                if (source is null)
+                {
+                    if (n == 0) return;
+                    throw new DisRuntimeException("nil array slice");
+                }
+                if (start < 0 || end < start || end > source.Length)
+                    throw new DisRuntimeException("array slice out of bounds");
+                WrP(Destination(inst), Heap.AllocateSlice(source, start, n).Handle);
+                return;
+            }
+            case Opcode.ISLICELA:
+            {
+                int h = RdP(Source(inst));
+                var source = h < 0 ? null : Heap.Resolve(h) as DisArray;
+                if (source is null) return;
+                int hd = RdP(Destination(inst));
+                var destination = hd < 0 ? null : Heap.Resolve(hd) as DisArray;
+                if (destination is null)
+                    throw new DisRuntimeException("nil array slice assignment");
+                int start = RdW(Middle(inst));
+                if (start < 0 || start + source.Length > destination.Length)
+                    throw new DisRuntimeException("array slice assignment out of bounds");
+                int size = destination.ElementType.Size;
+                Array.Copy(source.Data, source.Offset, destination.Data,
+                    destination.Offset + start * size, source.Length * size);
+                return;
+            }
+            case Opcode.ISLICEC:
+            {
+                int start = RdW(Source(inst));
+                int end = RdW(Middle(inst));
+                int h = RdP(Destination(inst));
+                var source = h < 0 ? null : Heap.Resolve(h) as DisString;
+                if (source is null)
+                {
+                    if (start == 0 && end == 0)
+                    {
+                        WrP(Destination(inst), -1);
+                        return;
+                    }
+                    throw new DisRuntimeException("string slice out of bounds");
+                }
+                if (start < 0 || end < start || end > source.Length)
+                    throw new DisRuntimeException("string slice out of bounds");
+                int n = end - start;
+                if (n == 0)
+                {
+                    WrP(Destination(inst), -1);
+                    return;
+                }
+                var bytes = new byte[n];
+                Array.Copy(source.Bytes, start, bytes, 0, n);
+                WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
+                return;
+            }
+
             // strings and lists: xec.c:26-38, 1073-1197; string.c
             case Opcode.IADDC:
             {
@@ -1318,10 +1620,63 @@ public sealed class DisVm
                 if (Heap.Resolve(h) is not DisArray a)
                     throw new DisRuntimeException("CVTAC source is not an array");
                 var bytes = new byte[a.Length];
-                Array.Copy(a.Data, bytes, a.Length);
+                Array.Copy(a.Data, a.Offset, bytes, 0, a.Length);
                 WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
                 return;
             }
+            case Opcode.ICVTWC:
+                WrP(Destination(inst), Heap.NewString(RdW(Source(inst)).ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)).Handle);
+                return;
+            case Opcode.ICVTLC:
+                WrP(Destination(inst), Heap.NewString(RdL(Source(inst)).ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)).Handle);
+                return;
+            case Opcode.ICVTFC:
+                WrP(Destination(inst), Heap.NewString(RdF(Source(inst)).ToString("G",
+                    System.Globalization.CultureInfo.InvariantCulture)).Handle);
+                return;
+            case Opcode.ICVTCW:
+            {
+                int h = RdP(Source(inst));
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                WrW(Destination(inst), s is null ? 0 :
+                    int.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : 0);
+                return;
+            }
+            case Opcode.ICVTCL:
+            {
+                int h = RdP(Source(inst));
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                WrL(Destination(inst), s is null ? 0 :
+                    long.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out long v) ? v : 0);
+                return;
+            }
+            case Opcode.ICVTCF:
+            {
+                int h = RdP(Source(inst));
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                WrF(Destination(inst), s is null ? 0 :
+                    double.TryParse(s.ToString(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0);
+                return;
+            }
+            case Opcode.ISELF:
+            {
+                var mr = Heap.NewModuleRef(_frame!.Module.Name, _frame.Instance);
+                WrP(Destination(inst), mr.Handle);
+                return;
+            }
+            case Opcode.IECLR:
+                return;
+            case Opcode.IMOVPC:
+                WrP(Destination(inst), RdP(Source(inst)));
+                return;
+            case Opcode.ITCMP:
+                return;
+
             case Opcode.IINDC:
             {
                 var s = Str(Source(inst));
@@ -1356,31 +1711,123 @@ public sealed class DisVm
             }
             case Opcode.IHEADP:
             {
-                int h = RdP(Source(inst));
-                if (Heap.Resolve(h) is not DisList l || l.Head.Reference is null)
-                    throw new DisRuntimeException("HEADP of non-list or nil head");
+                var l = ListOf(Source(inst));
+                if (l.HeadData is not null)
+                {
+                    WrP(Destination(inst), Layout.ReadHandle(l.HeadData, 0));
+                    return;
+                }
+                if (l.Head.Reference is null)
+                {
+                    WrP(Destination(inst), -1);
+                    return;
+                }
                 WrP(Destination(inst), l.Head.Reference.Handle);
                 return;
             }
             case Opcode.IHEADB:
             {
                 var l = ListOf(Source(inst));
-                WrB(Destination(inst), l.Head.AsByte); return;
+                WrB(Destination(inst), l.HeadData is { Length: > 0 } raw
+                    ? raw[0] : l.Head.AsByte);
+                return;
             }
             case Opcode.IHEADW:
             {
                 var l = ListOf(Source(inst));
-                WrW(Destination(inst), l.Head.AsInt); return;
+                WrW(Destination(inst), l.HeadData is { Length: >= 4 } raw
+                    ? Layout.ReadWord(raw, 0) : l.Head.AsInt);
+                return;
             }
             case Opcode.IHEADL:
             {
                 var l = ListOf(Source(inst));
-                WrL(Destination(inst), l.Head.AsBig); return;
+                WrL(Destination(inst), l.HeadData is { Length: >= 8 } raw
+                    ? Layout.ReadBig(raw, 0) : l.Head.AsBig);
+                return;
             }
             case Opcode.IHEADF:
             {
                 var l = ListOf(Source(inst));
-                WrF(Destination(inst), l.Head.AsReal); return;
+                WrF(Destination(inst), l.HeadData is { Length: >= 8 } raw
+                    ? Layout.ReadReal(raw, 0) : l.Head.AsReal);
+                return;
+            }
+            case Opcode.IHEADM:
+            {
+                int n = RdW(Middle(inst));
+                var l = ListOf(Source(inst));
+                if (l.HeadData is null || n < 0 || n > l.HeadData.Length)
+                    throw new DisRuntimeException("HEADM of non-raw head");
+                var d = Destination(inst);
+                Array.Copy(l.HeadData, 0, d.Buffer!, d.Offset, n);
+                return;
+            }
+            case Opcode.IHEADMP:
+            {
+                int ti = RdW(Middle(inst));
+                var t = _frame!.Module.GetType(ti)
+                    ?? throw new DisRuntimeException($"HEADMP unknown type {ti}");
+                var l = ListOf(Source(inst));
+                if (l.HeadData is null || t.Size > l.HeadData.Length)
+                    throw new DisRuntimeException("HEADMP of non-raw head");
+                var d = Destination(inst);
+                Array.Copy(l.HeadData, 0, d.Buffer!, d.Offset, t.Size);
+                return;
+            }
+            case Opcode.ICONSB:
+            {
+                var tail = TailOf(Destination(inst));
+                WrP(Destination(inst), Heap.Cons(DisValue.FromByte(RdB(Source(inst))),
+                    tail, BuiltinByte()).Handle);
+                return;
+            }
+            case Opcode.ICONSW:
+            {
+                var tail = TailOf(Destination(inst));
+                WrP(Destination(inst), Heap.Cons(DisValue.FromInt(RdW(Source(inst))),
+                    tail, BuiltinWord()).Handle);
+                return;
+            }
+            case Opcode.ICONSL:
+            {
+                var tail = TailOf(Destination(inst));
+                WrP(Destination(inst), Heap.Cons(DisValue.FromBig(RdL(Source(inst))),
+                    tail, BuiltinBig()).Handle);
+                return;
+            }
+            case Opcode.ICONSF:
+            {
+                var tail = TailOf(Destination(inst));
+                WrP(Destination(inst), Heap.Cons(DisValue.FromReal(RdF(Source(inst))),
+                    tail, BuiltinReal()).Handle);
+                return;
+            }
+            case Opcode.ICONSM:
+            {
+                int n = RdW(Middle(inst));
+                var src = Source(inst);
+                if (n < 0 || src.Buffer is null || src.Offset + n > src.Buffer.Length)
+                    throw new DisRuntimeException("CONSM of invalid head");
+                var raw = new byte[n];
+                Array.Copy(src.Buffer, src.Offset, raw, 0, n);
+                WrP(Destination(inst), Heap.ConsRaw(raw, null,
+                    TailOf(Destination(inst))).Handle);
+                return;
+            }
+            case Opcode.ICONSMP:
+            {
+                int ti = RdW(Middle(inst));
+                var t = _frame!.Module.GetType(ti)
+                    ?? throw new DisRuntimeException($"CONSMP unknown type {ti}");
+                var src = Source(inst);
+                if (src.Buffer is null || src.Offset + t.Size > src.Buffer.Length)
+                    throw new DisRuntimeException("CONSMP of invalid head");
+                var raw = new byte[t.Size];
+                Array.Copy(src.Buffer, src.Offset, raw, 0, t.Size);
+                WrP(Destination(inst), Heap.ConsRaw(raw, t,
+                    TailOf(Destination(inst))).Handle);
+                return;
             }
             case Opcode.ICONSP:
             {
@@ -1420,7 +1867,7 @@ public sealed class DisVm
                     Opcode.IINDL => 8,
                     _ => a.ElementType.Size,
                 };
-                WrW(Middle(inst), EncodeAddress(new Addr(a.Data, index * elemSize)));
+                WrW(Middle(inst), EncodeAddress(new Addr(a.Data, a.Offset + index * elemSize)));
                 return;
             }
 
@@ -1511,6 +1958,92 @@ public sealed class DisVm
                 }
                 return;
             }
+            case Opcode.ICASE:
+            {
+                var table = Destination(inst);
+                int w = Layout.WordBytes;
+                int n = Layout.ReadWord(table.Buffer!, table.Offset);
+                int value = RdW(Source(inst));
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 3 * w);
+                for (int i = 0; i < n; i++)
+                {
+                    int at = table.Offset + w + i * 3 * w;
+                    int lo = Layout.ReadWord(table.Buffer!, at);
+                    int hi = Layout.ReadWord(table.Buffer!, at + w);
+                    if (value >= lo && value <= hi)
+                    {
+                        pc = Layout.ReadWord(table.Buffer!, at + 2 * w);
+                        break;
+                    }
+                }
+                _pc = pc;
+                return;
+            }
+            case Opcode.ICASEC:
+            {
+                var table = Destination(inst);
+                int w = Layout.WordBytes;
+                int n = Layout.ReadWord(table.Buffer!, table.Offset);
+                var value = Str(Source(inst));
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 3 * w);
+                for (int i = 0; i < n; i++)
+                {
+                    int at = table.Offset + w + i * 3 * w;
+                    int loHandle = Layout.ReadHandle(table.Buffer!, at);
+                    int hiHandle = Layout.ReadHandle(table.Buffer!, at + w);
+                    var lo = loHandle < 0 ? EmptyString
+                        : Heap.Resolve(loHandle) as DisString;
+                    if (lo is null) continue;
+                    bool match;
+                    if (hiHandle < 0)
+                    {
+                        match = StringCompare(value, lo) == 0;
+                    }
+                    else
+                    {
+                        var hi = Heap.Resolve(hiHandle) as DisString;
+                        match = hi is not null &&
+                            StringCompare(value, lo) >= 0 &&
+                            StringCompare(value, hi) <= 0;
+                    }
+                    if (match)
+                    {
+                        pc = Layout.ReadWord(table.Buffer!, at + 2 * w);
+                        break;
+                    }
+                }
+                _pc = pc;
+                return;
+            }
+            case Opcode.ICASEL:
+            {
+                var table = Destination(inst);
+                int w = Layout.WordBytes;
+                int n = Layout.ReadWord(table.Buffer!, table.Offset);
+                long value = RdL(Source(inst));
+                int pc = Layout.ReadWord(table.Buffer!, table.Offset + n * 6 * w);
+                for (int i = 0; i < n; i++)
+                {
+                    int at = table.Offset + 2 * w + i * 6 * w;
+                    long lo = Layout.ReadBig(table.Buffer!, at);
+                    long hi = Layout.ReadBig(table.Buffer!, at + w);
+                    if (value >= lo && value <= hi)
+                    {
+                        pc = Layout.ReadWord(table.Buffer!, at + 4 * w);
+                        break;
+                    }
+                }
+                _pc = pc;
+                return;
+            }
+            case Opcode.IGOTO:
+            {
+                var table = Destination(inst);
+                int index = RdW(Source(inst));
+                _pc = Layout.ReadWord(table.Buffer!,
+                    table.Offset + index * Layout.WordBytes);
+                return;
+            }
             case Opcode.IJMP: _pc = Target(inst); return;
             case Opcode.IEXIT:
                 // EXIT ends the current Prog. Only the initial Prog ends the VM.
@@ -1522,7 +2055,7 @@ public sealed class DisVm
 
             default:
                 throw new DisExecutionException(inst.Index, inst.Op,
-                    $"opcode is not implemented in this build");
+                    $"opcode {op} is not implemented in this build ({_module?.Name})");
         }
     }
 
