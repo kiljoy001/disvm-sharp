@@ -1,13 +1,46 @@
 # DisVM (C#)
 
-A C# implementation of the Dis virtual machine used by Inferno/Limbo. It loads
-and executes **real, unmodified `.dis` modules** — header, opcode stream, heap
-type descriptors, module data initialisers, import/export linkage and native
-module binding — in either 32-bit or 64-bit word mode.
+A C# implementation of the Dis virtual machine, the bytecode machine of Inferno and Limbo. It
+loads and runs **real, unmodified `.dis` modules** compiled by Inferno's `limbo`, in 32-bit or
+64-bit word mode: header, code, heap type descriptors, data initialisers, import and export
+linkage, and native modules bound by name and signature.
 
-This is not an Inferno emulator. There is no JIT, no Draw/Tk, no networking and
-no security module in v1. The VM is an interpreter with a minimal Sys module so
-real command-line Limbo programs can run end to end.
+DisVM is the VM only, the part of Inferno that libinterp is. It does not emulate an Inferno
+kernel: the host supplies what emu supplied (files, namespaces, devices, network) through the
+native modules it registers. A stand-alone host uses the bundled `SysNative` over a sandboxed
+host directory and 9P mounts; a kernel such as Fog supplies `$Sys` itself.
+
+## What runs
+
+* **Every Dis opcode in `isa.h` has a handler**, including `ALT`/`NBALT` over channel arrays,
+  `CASE`/`CASEL`/`CASEC` tables, slicing, list and wide-math operations. An opcode outside
+  the table faults with `DisExecutionException`, naming the pc and opcode.
+* **Exceptions** are dispatched: a module's handler table is parsed and a string exception
+  unwinds to the frame whose handler matches it by name or default.
+* **Progs and channels**: `spawn`, cooperative scheduling, `SEND`/`RECV`/`ALT`, virtual-time
+  `sleep`, and Prog faults reported per Prog without ending its siblings.
+* **Async host calls**: a native can park the calling Prog on a .NET task
+  (`DisVm.BlockCurrentOn`); the scheduler awaits it without spinning and other Progs run.
+* **Real programs**: purgatorio's `cat` and `echo` run byte for byte in both word sizes, and
+  Vaultfall, a Limbo game, runs unchanged in a browser.
+
+## Native modules
+
+| Module | Contents |
+|---|---|
+| `Sys` (`SysNative`) | `fildes`, `print`/`fprint`/`sprint`/`aprint`, `open`/`create`/`read`/`readn`/`pread`/`write`/`pwrite`/`seek`, `dup`, `pipe`, `stat`/`fstat`/`dirread`, `bind`/`unmount`, `chdir`/`remove`, `fd2path`, `iounit`, `fversion`, `pctl`, `sleep`/`millisec`, `byte2char`/`char2byte`/`utfbytes`, `tokenize`, `werrstr`, plus the host extensions `close` and `exit` |
+| `$Math` | trigonometric, hyperbolic, exponential, logarithmic, rounding and bit-conversion functions, `dot`, `norm1`, `norm2`, `iamax` |
+| `$IPints` | big integers over `BigInteger`: conversions, arithmetic, compare, shifts, bitwise, `expmod`, modular inverse |
+| `$Crypt` | SHA1, MD5 and MD4 digests with incremental state, HMAC, RC4, AES and DES with CBC chaining |
+| `$Keyring` | the half Keyring shares with `$Crypt` and `$IPints` |
+| `Draw` (`DrawNative`) | Inferno's Draw pixel model over a display host (below) |
+| `Tk` (`DisVM.Gui`) | a subset of the tk.m command surface on Avalonia |
+
+Signatures come from purgatorio's `libinterp/*mod.h` and are checked at link time. A module
+that imports a function no native exports fails at `load` with
+`Sys->name(): not implemented in DisVM v1`, never silently. In `SysNative`, `mount`, `export`,
+`wstat`, `fwstat` and `stream` are bound but return -1; `dial`, `announce`, `listen`, `fauth`
+and `file2chan` are not bound.
 
 ## Build and test
 
@@ -15,13 +48,11 @@ real command-line Limbo programs can run end to end.
 dotnet test DisVM.slnx
 ```
 
-Target framework: `net10.0`. The only test dependencies are xUnit and the
-standard .NET test SDK.
+Target framework `net10.0`. The 9P mount support uses NinePSharp's client.
 
-## Minimal host example
+## Minimal host
 
-The following is the host API contract. An equivalent, executable copy lives in
-`DisVM.Tests/HostApiTests.cs`, so this snippet is compiled and run by the suite.
+The executable form of this example is `DisVM.Tests/HostApiTests.cs`.
 
 ```csharp
 using DisVM;
@@ -38,141 +69,63 @@ Console.WriteLine($"exit={result.ExitCode} message={result.ExitMessage}");
 Console.Write(output.ToString());
 ```
 
-The module must have been compiled for the same word size passed to
-`DisVm`/`DisModule.Load`: the `.dis` container has no word-size tag, but its
-type sizes and pointer maps are ABI-specific. Loading a 32-bit module into a
-64-bit VM is rejected when the entry frame cannot hold the 64-bit
-register/argument layout.
+A module must be compiled for the word size given to `DisVm` and `DisModule.Load`: the `.dis`
+container has no word-size tag, but its type sizes and pointer maps are ABI-specific, and a
+32-bit module whose entry frame cannot hold the 64-bit layout is rejected.
 
-## Supported Sys subset
+An unhandled `raise "fail:..."` gives `ExitCode = 1` and `ExitMessage`; a normal return gives
+`ExitCode = 0`.
 
-Bind with `SysNative.Create(output, sandboxRoot)`.
+## 9P mounts and async hosts
 
-| Function | Behaviour |
-|---|---|
-| `fildes` | 0/1/2 map to stdin/stdout/stderr (required by every real command) |
-| `print`, `fprint` | `%s %d %ud %bd %c %r %%` to a host `TextWriter` |
-| `sleep` | virtual-time sleep queue |
-| `open`, `create` | host files under a sandbox root; `..` escapes rejected |
-| `read`, `write` | byte arrays (`DisArray`) |
-| `close` | host extension (not in `module/sys.m`); disposes the FD |
-| `exit` | host extension (not in `module/sys.m`); sets host status/message |
-
-Signatures are transcribed from `libinterp/sysmod.h` (generated from
-`module/sys.m`) and checked at link time. Any other Sys function requested by
-a module fails at `ILOAD` with `Sys->name(): not implemented in DisVM v1`,
-never silently.
-
-Unhandled `raise "fail:..."` is surfaced as `ExitCode = 1` and
-`DisExecutionResult.ExitMessage`; a normal return is `ExitCode = 0`.
-
-## Draw core (headless)
-
-`DisVM/Draw` implements the Draw pixel model without Avalonia: `DisDisplay`
-(memory display), `DisImage` pixel buffers, `DrawChans`, `DPoint`/`DRect`,
-`DisFont` from Inferno font files, and a software rasterizer for draw/fill/
-line/ellipse/polygon/border/text. Tests assert exact pixels, clipping,
-compositing, font metrics and glyph masks. The Avalonia host is a later,
-separate package; core stays UI-free.
-
-## Embedding Draw with Avalonia
-
-Core never references Avalonia. The GUI host lives in `DisVM.Gui`:
-
-```csharp
-using DisVM;
-using DisVM.Draw;
-using DisVM.Gui;
-
-var vm = new DisVm(WordSize.Bits64);
-vm.RegisterNativeModule(SysNative.Create(Console.Out, "/tmp/sandbox"));
-var draw = DrawNative.Create(vm, new AvaloniaDisplayHost());
-draw.Width = 640;
-draw.Height = 480;
-draw.FontPath = "/fonts/misc/ascii.6x10.font";
-vm.RegisterNativeModule(draw.Module);
-var module = DisModule.Load("drawtest.dis", WordSize.Bits64);
-var result = vm.Run(module);
-```
-
-The same `DrawNative` host is driven headlessly by
-`DrawNativeTests.Real_drawtest_program_renders_exact_pixels_headless`
-(`HeadlessDisplayHost`), which is the executable form of this example.
-
-## Tk subset on Avalonia
-
-`TkNative` implements the tk.m command surface for frame/label/button/entry/
-listbox/scrollbar/canvas, Tk-style paths and brace parsing, and button
-`-command {send chan value}` events. `AvaloniaTkHost` maps these to Avalonia
-controls; tests use `FakeTkHost` (no Avalonia headless platform package).
-Canvas is a Draw image surface; canvas items are not implemented. See
-`FORMAT.md` §13 for the command/widget coverage table and named gaps.
-
-## Blazor web surface
-
-`DisVM.Blazor` is a Razor class library with a `DisDisplay` component that
-implements `IDisplayHost`. It paints the core memory display to a `<canvas>`
-via `window.disvm.present` (an `int[]` RGBA payload -> `Uint8ClampedArray` +
-`ImageData`, no base64) and
-maps DOM pointer/key events to `DrawInputEvent` (buttons 1/2/4, tabindex focus,
-disposal closes the host). Embed with:
-
-```razor
-<DisDisplay Width="640" Height="480" OnInput="OnDrawInput" />
-```
-
-It depends only on core DisVM + ASP.NET Components; Avalonia and DisVM.Gui are
-not referenced. Web Tk is future work, and the decided direction is Tk
-rendering its own widgets over Draw onto this canvas (command interpreter +
-widget raster + `DrawInputEvent` back-channel), not mapping Tk widgets to
-Blazor components. The Avalonia Tk backend stays native-control based. See
-`FORMAT.md` §14 for the direction and frame-cost notes.
-
-## 9P mounts
-
-Before `Run`, mount a connected NinePSharp client:
+Mount a connected NinePSharp client before running, and run asynchronously:
 
 ```csharp
 var client = new NinePSharp.Client.NinePClient(clientStream);
-await vm.Mount9PAsync("/dom", client);
+await vm.Mount9PAsync("/dev", client);
 var result = await vm.RunAsync(module);
 ```
 
-`Sys->open/read/write/create` under `/dom` are served by 9P Twalk/Topen/Tread/
-Twrite/Tcreate; a delayed Tread parks the Dis Prog and the scheduler awaits
-the task (no spin). Use `Mount9PAsync`/`RunAsync` on single-threaded browser
-hosts; the synchronous API remains for desktop. Paths outside mounts use the existing sandbox. See
-`FORMAT.md` §15 for the test proof and v1 gaps.
+`Sys` calls under a mount go out as 9P (`Twalk`, `Topen`, `Tread`, `Twrite`, `Tcreate`, `Tstat`);
+a slow reply parks only the calling Prog. Paths outside every mount use the sandbox.
+`RunAsync` is the API for single-threaded hosts such as the browser. This is how Vaultfall
+draws: it opens `/dev/draw/new` and writes draw9 batches with plain `Sys` calls to a draw9
+device mounted at `/dev` (see [draw9-sharp](../draw9-sharp)).
 
-## Direction
+## Display
 
-DisVM ports as much purgatorio as possible without an Inferno kernel
-underneath: .NET supplies GC, threads/tasks and host I/O/network; DisVM
-implements only the Dis-level contract programs call. Draw/Tk and the
-cooperative Dis scheduler stay because their semantics are observable; a
-compatibility sweep over the purgatorio 32/64 `.dis` trees tracks what runs
-and what is missing. See `FORMAT.md` §16.
+* **Draw core** (`DisVM/Draw`): Inferno's Draw pixel model with no UI dependency: memory
+  display, images, channel formats, Inferno font files, and a software rasterizer for
+  draw/fill/line/ellipse/polygon/border/text, tested to exact pixels.
+* **Avalonia** (`DisVM.Gui`): a desktop display host and the Tk subset.
+* **Blazor** (`DisVM.Blazor`): a `<DisDisplay>` component that paints the memory display to a
+  canvas and returns pointer and key input.
+* **draw9**: the display protocol of Harvey's `draw9d`, served as a 9P device, lives in its own
+  repository, [draw9-sharp](../draw9-sharp). A Dis program reaches it through `Sys` file
+  calls, so it needs nothing from the VM.
 
-## Deliberate v1 gaps
+## Gaps
 
 | Area | Status |
 |---|---|
-| JIT/compiler | Not implemented; `MUSTCOMPILE` modules load but cannot run. |
-| Sys | Minimal subset above; Draw/Tk/net/security are absent. |
-| Exceptions | `RAISE` throws; handler tables are parsed but not dispatched. |
-| Channels | `SEND`/`RECV` work; bytecode `ALT`/`NBALT` is not implemented (use `DisVm.TrySelectReceive`). |
-| Control flow | `CASE`/`GOTO` tables and exception-range tables are not executed. |
-| Arrays/strings | Slicing and some conversions (`SLICEA/SLICELA/SLICEC`, `CVTLC/CVTCL`, ...) are not implemented. |
-| Opcodes | Unimplemented families throw `DisExecutionException` with the `Pc` and `Opcode`; see `FORMAT.md` §10 for the full list. |
-| Signatures | `SMAGIC` is parsed and flagged, but not verified. |
+| JIT | None. Every module is interpreted; the `MUSTCOMPILE` flag is read and ignored. |
+| Signatures | `SMAGIC` modules load with the signature skipped, not verified. |
+| Sys | No `dial`/`announce`/`listen`, `fauth`, `file2chan`; `mount`, `export`, `wstat`, `fwstat`, `stream` return -1. A kernel host supplies its own `Sys`. |
+| Modules | No `$Mono`, no full `$Keyring` (certificates, authentication); Tk is a subset. |
+
+The compatibility sweep (`DisVM.Tests/CompatibilitySweepTests.cs`) runs every top-level `.dis`
+of purgatorio's 32- and 64-bit `dis` trees and writes what runs and what faults to
+`sweep-results.tsv`.
 
 ## Documentation
 
-* `FORMAT.md` — `.dis` container layout, operand encoding, 32/64 differences,
-  heap/GC discipline, scheduler/channels, native Sys ABI, status table.
-* `DisVM.Tests/` — loader tests over real `.dis` fixtures from the 32-bit and
-  64-bit Inferno trees, interpreter tests with an in-test assembler, scheduler
-  tests, and capstone runs of real `cat`/`echo`.
+* [FORMAT.md](FORMAT.md): the `.dis` container, operand encoding, 32/64-bit differences, heap
+  and GC, scheduler and channels, the native module ABI, and the Draw, Tk, Blazor and 9P
+  layers. Its status tables were written slice by slice; where they and the code disagree,
+  the code and its tests are right.
+* `DisVM.Tests/`: loader tests over real 32- and 64-bit `.dis` fixtures, interpreter tests with
+  an in-test assembler, scheduler, heap, Sys, 9P mount and Draw tests, and the sweep.
 
-Capstone proof: real `cat.dis` copies a sandboxed file byte-for-byte and real
-`echo.dis` prints `hello world\n`, in **both** 32- and 64-bit modes.
+## License
+
+MIT; see [LICENSE](LICENSE).
