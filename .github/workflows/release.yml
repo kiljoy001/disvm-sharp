@@ -41,8 +41,12 @@ jobs:
             exit 1
           fi
 
+      # The package is DisVM alone: its tests and its Blazor host's. ProbeModuleNames is a local
+      # debugging probe that writes under /tmp/opencode and asserts nothing.
       - name: Test
-        run: dotnet test DisVM.slnx -c Release
+        run: |
+          dotnet test DisVM.Tests/DisVM.Tests.csproj -c Release --filter "FullyQualifiedName!~ProbeModuleNames"
+          dotnet test DisVM.Blazor.Tests/DisVM.Blazor.Tests.csproj -c Release
 
       - name: Pack
         run: dotnet pack DisVM/DisVM.csproj -c Release --no-build -o .artifacts/package
