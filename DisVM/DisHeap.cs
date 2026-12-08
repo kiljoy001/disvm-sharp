@@ -213,6 +213,15 @@ public sealed class DisHeap
                             yield return Layout.ReadHandle(l.HeadData, slot * Layout.WordBytes);
                 }
                 break;
+            case DisModuleRef mr when mr.Instance is { Mp.Length: > 0 } inst &&
+                inst.Module.GetType(0) is { } mt:
+            {
+                int slots = Math.Min(mt.Size, inst.Mp.Length) / Layout.WordBytes;
+                for (int slot = 0; slot < slots; slot++)
+                    if (Layout.IsPointerSlot(mt, slot))
+                        yield return Layout.ReadHandle(inst.Mp, slot * Layout.WordBytes);
+                break;
+            }
             case DisImage i when i.Display is not null:
                 yield return i.Display.Handle;
                 break;

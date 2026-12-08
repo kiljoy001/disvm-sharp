@@ -15,6 +15,6 @@ window.disvm = {
     const ctx = canvas.getContext('2d');
     ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), width, height), 0, 0);
   },
-  focus: function (canvas) { canvas.focus(); },
+  focus: function (canvas) { try { canvas.focus({ preventScroll: true }); } catch (_) { canvas.focus(); } },
   close: function (canvas) { /* nothing to release; component disposal owns state */ }
 };

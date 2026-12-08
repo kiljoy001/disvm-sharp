@@ -18,6 +18,7 @@ public sealed class DisVm
     private readonly Dictionary<string, DisNativeModule> _natives = new(StringComparer.Ordinal);
     private readonly List<ModuleInstance> _instances = new();
     private readonly Dictionary<int, DisFrame> _frames = new();
+    private int _nextGcLive = 32768;
     private readonly Dictionary<int, (byte[] Buffer, int Offset)> _addresses = new();
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
@@ -121,6 +122,12 @@ public sealed class DisVm
 
     public IReadOnlyList<P9Mount> Mounts => _mounts;
 
+    /// <summary>
+    /// Host directory that stands in for the Dis namespace root when a module
+    /// is loaded by an absolute path such as /dis/lib/bufio.dis.
+    /// </summary>
+    public string? ModuleRoot { get; set; }
+
     internal P9Mount? FindMount(string path)
         => _mounts.FirstOrDefault(m => m.Under(path));
 
@@ -181,10 +188,7 @@ public sealed class DisVm
 
                 if (_pendingIo.Count > 0)
                 {
-                    var done = Task.WhenAny(_pendingIo.Keys).GetAwaiter().GetResult();
-                    var action = _pendingIo[done];
-                    _pendingIo.Remove(done);
-                    action();
+                    WaitForIoOrClock();
                     continue;
                 }
                 if (!AdvanceClock())
@@ -248,6 +252,12 @@ public sealed class DisVm
             {
                 p.State = ProcessState.Ready;
                 _ready.Enqueue(p);
+            }
+
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            {
+                CollectGarbage();
+                _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
             }
         }
 
@@ -325,6 +335,54 @@ public sealed class DisVm
         p.Module = _module!;
     }
 
+    /// <summary>
+    /// Wait for pending host I/O, but do not starve sleepers.  A program may
+    /// sleep while a mouse read is outstanding (animation timers); the
+    /// earliest sleeper deadline wakes the clock after that much wall time.
+    /// </summary>
+    private async Task WaitForIoOrClockAsync()
+    {
+        var pending = _pendingIo.Keys.ToArray();
+        Task? delay = null;
+        if (_sleeping.Count > 0)
+        {
+            long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
+            if (due < 0) due = 0;
+            delay = Task.Delay(TimeSpan.FromMilliseconds(due));
+            pending = pending.Append(delay).ToArray();
+        }
+        var winner = await Task.WhenAny(pending);
+        if (delay is not null && ReferenceEquals(winner, delay))
+        {
+            AdvanceClock();
+            return;
+        }
+        if (_pendingIo.Remove(winner, out var action))
+            action();
+    }
+
+    /// <summary>Synchronous form of <see cref="WaitForIoOrClockAsync"/>.</summary>
+    private void WaitForIoOrClock()
+    {
+        var pending = _pendingIo.Keys.ToArray();
+        Task? delay = null;
+        if (_sleeping.Count > 0)
+        {
+            long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
+            if (due < 0) due = 0;
+            delay = Task.Delay(TimeSpan.FromMilliseconds(due));
+            pending = pending.Append(delay).ToArray();
+        }
+        var winner = Task.WhenAny(pending).GetAwaiter().GetResult();
+        if (delay is not null && ReferenceEquals(winner, delay))
+        {
+            AdvanceClock();
+            return;
+        }
+        if (_pendingIo.Remove(winner, out var action))
+            action();
+    }
+
     /// <summary>Advance the virtual clock to the next sleeper and wake due procs.</summary>
     private bool AdvanceClock()
     {
@@ -398,10 +456,7 @@ public sealed class DisVm
 
                 if (_pendingIo.Count > 0)
                 {
-                    var done = await Task.WhenAny(_pendingIo.Keys);
-                    var action = _pendingIo[done];
-                    _pendingIo.Remove(done);
-                    action();
+                    await WaitForIoOrClockAsync();
                     continue;
                 }
                 if (!AdvanceClock())
@@ -460,6 +515,12 @@ public sealed class DisVm
                 p.State = ProcessState.Ready;
                 _ready.Enqueue(p);
             }
+
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            {
+                CollectGarbage();
+                _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
+            }
         }
 
         var resultFrame = _mainProcess.Frame;
@@ -476,6 +537,7 @@ public sealed class DisVm
     {
         var roots = new List<DisHeapObject?>();
         var raw = new List<(byte[] Data, DisTypeDescriptor Type)>();
+        var liveFrames = new HashSet<int>();
         foreach (var p in _processes)
         {
             if (p.State == ProcessState.Done) continue;
@@ -485,7 +547,20 @@ public sealed class DisVm
             var seen = new HashSet<int>();
             while (frame is not null && seen.Add(frame.Handle))
             {
+                liveFrames.Add(frame.Handle);
+                int fslots = Math.Min(frame.Type.Size, frame.Data.Length) / Layout.WordBytes;
+                for (int slot = 0; slot < fslots; slot++)
+                {
+                    long rawVal = Layout.WordBytes == 4
+                        ? Layout.ReadWord(frame.Data, slot * 4)
+                        : Layout.ReadBig(frame.Data, slot * 8);
+                    if (rawVal >= 0x20000000 && rawVal <= int.MaxValue && _frames.ContainsKey((int)rawVal))
+                        liveFrames.Add((int)rawVal);
+                }
                 raw.Add((frame.Data, frame.Type));
+                if (frame.SavedMp is { Length: > 0 } &&
+                    frame.SavedModule?.GetType(0) is { } smt)
+                    raw.Add((frame.SavedMp, smt));
                 frame = frame.SavedFp >= 0 && _frames.TryGetValue(frame.SavedFp, out var caller)
                     ? caller : null;
             }
@@ -495,6 +570,14 @@ public sealed class DisVm
                 raw.Add((p.Mp, mpType));
         }
         Heap.CollectWithRawRoots(roots, raw);
+        if (_frames.Count > liveFrames.Count)
+        {
+            var dead = new List<int>(_frames.Count - liveFrames.Count);
+            foreach (int fh in _frames.Keys)
+                if (!liveFrames.Contains(fh)) dead.Add(fh);
+            foreach (int fh in dead)
+                _frames.Remove(fh);
+        }
     }
 
     /// <summary>
@@ -845,8 +928,12 @@ public sealed class DisVm
         {
             if (!_modules.TryGetValue(name, out var target))
             {
-                target = DisModule.Load(name, WordSize);
+                string path = name;
+                if (ModuleRoot is not null && name.StartsWith('/'))
+                    path = Path.Combine(ModuleRoot, name.TrimStart('/'));
+                target = DisModule.Load(path, WordSize);
                 _modules[target.Name] = target;
+                _modules[name] = target;
             }
             var links = new List<ModuleLink>();
             foreach (var import in ldt.Imports)
@@ -985,8 +1072,12 @@ public sealed class DisVm
             int valueToken = Layout.ReadWord(table.Buffer!, at + Layout.WordBytes);
             if (!TryDecodeAddress(valueToken, out Addr valueAddr))
                 throw new DisRuntimeException("ALT table has an invalid value address");
-            Addr channelAddr = TryDecodeAddress(channelToken, out Addr decoded) ? decoded : new Addr(FrameData, (channelToken + Nreg - 1) * Layout.WordBytes);
-            int handle = Layout.ReadHandle(channelAddr.Buffer!, channelAddr.Offset);
+            // The compiler stores the channel itself (a heap handle) in the
+            // table.  Older/alternate encodings store a LEA address token;
+            // accept that too.
+            int handle = channelToken;
+            if (TryDecodeAddress(channelToken, out Addr decodedChannel))
+                handle = Layout.ReadHandle(decodedChannel.Buffer!, decodedChannel.Offset);
             if (Heap.Resolve(handle) is DisArray array)
             {
                 for (int j = 0; j < array.Length; j++)
@@ -1332,6 +1423,7 @@ public sealed class DisVm
         {
             DisArray a => new Addr(a.Data, a.Offset + displacement),
             DisAdt d => new Addr(d.Data, displacement),
+            DisFd fd => new Addr(fd.Data, displacement),
             _ => throw new DisRuntimeException($"indirect addressing requires array/adt (got {obj.GetType().Name} at pc {_pc - 1})"),
         };
     }
@@ -1450,12 +1542,14 @@ public sealed class DisVm
             case Opcode.IDIVW:
             {
                 int s = RdW(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
-                WrW(Destination(inst), RdW(Middle(inst)) / s); return;
+                int m = RdW(Middle(inst));
+                WrW(Destination(inst), (m == int.MinValue && s == -1) ? int.MinValue : m / s); return;
             }
             case Opcode.IDIVL:
             {
                 long s = RdL(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
-                WrL(Destination(inst), RdL(Middle(inst)) / s); return;
+                long m = RdL(Middle(inst));
+                WrL(Destination(inst), (m == long.MinValue && s == -1) ? long.MinValue : m / s); return;
             }
             case Opcode.IDIVF: WrF(Destination(inst), RdF(Middle(inst)) / RdF(Source(inst))); return;
             case Opcode.IMODB:
@@ -1466,12 +1560,14 @@ public sealed class DisVm
             case Opcode.IMODW:
             {
                 int s = RdW(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
-                WrW(Destination(inst), RdW(Middle(inst)) % s); return;
+                int m = RdW(Middle(inst));
+                WrW(Destination(inst), (m == int.MinValue && s == -1) ? 0 : m % s); return;
             }
             case Opcode.IMODL:
             {
                 long s = RdL(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
-                WrL(Destination(inst), RdL(Middle(inst)) % s); return;
+                long m = RdL(Middle(inst));
+                WrL(Destination(inst), (m == long.MinValue && s == -1) ? 0L : m % s); return;
             }
             case Opcode.IANDB: WrB(Destination(inst), (byte)(RdB(Middle(inst)) & RdB(Source(inst)))); return;
             case Opcode.IANDW: WrW(Destination(inst), RdW(Middle(inst)) & RdW(Source(inst))); return;

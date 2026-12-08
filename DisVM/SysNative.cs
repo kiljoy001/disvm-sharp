@@ -68,6 +68,7 @@ public static class SysNative
             .Export("pwrite", 0x9d8aac6, sys.Pwrite)
             .Export("readn", 0x7cfef557, sys.Readn)
             .Export("werrstr", unchecked((int)0xc6935858), sys.Werrstr)
+            .Export("dial", sys.Dial)
             // close/exit are host extensions: purgatorio-64/module/sys.m has
             // neither; real Limbo reports status with raise "fail:...".
             .Export("close", sys.Close)
@@ -402,6 +403,13 @@ public static class SysNative
         public void Chdir(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, 0);
 
         public void Namespace(DisVm vm, DisFrame frame) => vm.SetReturnWord(frame, -1);
+
+        public void Dial(DisVm vm, DisFrame frame)
+        {
+            var (buffer, offset) = vm.ReturnStorage(frame);
+            vm.Layout.WriteWord(buffer, offset, -1);
+            vm.LastError = "dial: not supported in DisVM";
+        }
 
         public void Bind(DisVm vm, DisFrame frame)
         {
@@ -842,24 +850,99 @@ public static class SysNative
 
         public void Byte2Char(DisVm vm, DisFrame frame)
         {
-            if (vm.ReadArgRef(frame, 0) is not DisArray a || vm.ReadArgWord(frame, 1) < 0)
+            if (vm.ReadArgRef(frame, 0) is not DisArray a)
+                throw new DisRuntimeException("Sys->byte2char: bad array");
+            int i = vm.ReadArgWord(frame, 1);
+            if (i < 0 || i >= a.Length)
+                throw new DisRuntimeException("array bounds error");
+
+            var (buffer, offset) = vm.ReturnStorage(frame);
+            int w = vm.Layout.WordBytes;
+            byte b = a.Data[a.Offset + i];
+            if (b < 0x80)
             {
-                vm.SetReturnWord(frame, -1);
+                vm.Layout.WriteWord(buffer, offset, b);
+                vm.Layout.WriteWord(buffer, offset + w, 1);
+                vm.Layout.WriteWord(buffer, offset + 2 * w, 1);
                 return;
             }
-            int i = vm.ReadArgWord(frame, 1);
-            vm.SetReturnWord(frame, i < a.Length ? a.Data[i] : -1);
+
+            int rune = 0xFFFD, width = 0, status = 0;
+            int need = (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
+            if (need > 0 && i + need <= a.Length)
+            {
+                rune = b & (0xff >> (need + 1));
+                bool valid = true;
+                for (int k = 1; k < need; k++)
+                {
+                    byte c = a.Data[a.Offset + i + k];
+                    if ((c & 0xc0) != 0x80) { valid = false; break; }
+                    rune = (rune << 6) | (c & 0x3f);
+                }
+                if (valid && rune >= (need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000) && rune <= 0x10FFFF)
+                {
+                    width = need;
+                    status = 1;
+                }
+                else
+                {
+                    rune = 0xFFFD;
+                    width = 1;
+                    status = 0;
+                }
+            }
+            else if (need == 0)
+            {
+                width = 1;
+            }
+
+            vm.Layout.WriteWord(buffer, offset, rune);
+            vm.Layout.WriteWord(buffer, offset + w, width);
+            vm.Layout.WriteWord(buffer, offset + 2 * w, status);
         }
 
         public void Char2Byte(DisVm vm, DisFrame frame)
         {
-            if (vm.ReadArgRef(frame, 0) is not DisArray a)
+            int ch = vm.ReadArgWord(frame, 0);
+            if (vm.ReadArgRef(frame, 1) is not DisArray a)
                 throw new DisRuntimeException("Sys->char2byte: bad array");
-            int i = vm.ReadArgWord(frame, 1);
-            int ch = vm.ReadArgWord(frame, 2);
-            if (i < 0 || i >= a.Length) { vm.SetReturnWord(frame, -1); return; }
-            a.Data[i] = (byte)ch;
-            vm.SetReturnWord(frame, 0);
+            int i = vm.ReadArgWord(frame, 2);
+            if (i < 0 || i >= a.Length)
+                throw new DisRuntimeException("array bounds error");
+            if (ch < 0 || ch > 0x10FFFF)
+                ch = 0xFFFD;
+
+            if (ch < 0x80)
+            {
+                a.Data[a.Offset + i] = (byte)ch;
+                vm.SetReturnWord(frame, 1);
+                return;
+            }
+
+            int need = ch < 0x800 ? 2 : ch < 0x10000 ? 3 : 4;
+            if (i + need > a.Length)
+            {
+                vm.SetReturnWord(frame, 0);
+                return;
+            }
+
+            switch (need)
+            {
+                case 2:
+                    a.Data[a.Offset + i] = (byte)(0xc0 | (ch >> 6));
+                    break;
+                case 3:
+                    a.Data[a.Offset + i] = (byte)(0xe0 | (ch >> 12));
+                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch >> 6) & 0x3f));
+                    break;
+                default:
+                    a.Data[a.Offset + i] = (byte)(0xf0 | (ch >> 18));
+                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch >> 12) & 0x3f));
+                    a.Data[a.Offset + i + 2] = (byte)(0x80 | ((ch >> 6) & 0x3f));
+                    break;
+            }
+            a.Data[a.Offset + i + need - 1] = (byte)(0x80 | (ch & 0x3f));
+            vm.SetReturnWord(frame, need);
         }
 
         private string Format(DisVm vm, DisFrame frame, string fmt, int firstArg)

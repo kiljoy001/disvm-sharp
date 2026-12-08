@@ -33,18 +33,18 @@ public static class IPintsNative
 
         ip.Export("IPint.inttoip", IntArg, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, new BigInteger(vm.ReadArgWord(f, 0)))));
         ip.Export("IPint.iptoint", IntRet, (vm, f) => vm.SetReturnWord(f, (int)Unwrap(vm, f)));
-        ip.Export("IPint.iptob64", FromB64, (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(Convert.ToBase64String(ToBytes(Unwrap(vm, f)))).Handle));
-        ip.Export("IPint.iptob64z", FromB64, (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(Convert.ToBase64String(ToBytes(Unwrap(vm, f)))).Handle));
+        ip.Export("IPint.iptob64", unchecked((int)0xfab4eb8a), (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(Convert.ToBase64String(ToBytes(Unwrap(vm, f)))).Handle));
+        ip.Export("IPint.iptob64z", unchecked((int)0xfab4eb8a), (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(Convert.ToBase64String(ToBytes(Unwrap(vm, f)))).Handle));
         ip.Export("IPint.b64toip", FromB64, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, FromBigEndian(Convert.FromBase64String(vm.ReadArgString(f, 0) ?? "")))));
         ip.Export("IPint.iptobytes", StrRet, (vm, f) => vm.SetReturnHandle(f, NewBytes(vm, ToBytes(Unwrap(vm, f)))));
         ip.Export("IPint.iptobebytes", StrRet, (vm, f) => vm.SetReturnHandle(f, NewBytes(vm, ToBytes(Unwrap(vm, f)))));
-        ip.Export("IPint.bytestoip", StrRet, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, FromBigEndian(ArrayOf(vm, f)))));
-        ip.Export("IPint.bebytestoip", StrRet, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, FromBigEndian(ArrayOf(vm, f)))));
+        ip.Export("IPint.bytestoip", 0x6fa90725, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, FromBigEndian(ArrayOf(vm, f)))));
+        ip.Export("IPint.bebytestoip", 0x6fa90725, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, FromBigEndian(ArrayOf(vm, f)))));
 
         ip.Export("IPint.add", Bin, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f, 0) + Unwrap(vm, f, 1))));
         ip.Export("IPint.sub", Bin, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f, 0) - Unwrap(vm, f, 1))));
         ip.Export("IPint.mul", Bin, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f, 0) * Unwrap(vm, f, 1))));
-        ip.Export("IPint.div", Bin, (vm, f) =>
+        ip.Export("IPint.div", 0x4672bf61, (vm, f) =>
         {
             BigInteger a = Unwrap(vm, f, 0), b = Unwrap(vm, f, 1);
             vm.SetReturnTwoHandles(f, Wrap(vm, a / b), Wrap(vm, a % b));

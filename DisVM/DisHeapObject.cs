@@ -116,6 +116,8 @@ public sealed class DisFd : DisHeapObject
         Writer = writer;
         P9 = p9;
         Directory = directory;
+        Data = new byte[8];
+        BitConverter.TryWriteBytes(Data, (long)fd);
     }
 
     public int Fd { get; }
@@ -130,4 +132,7 @@ public sealed class DisFd : DisHeapObject
 
     /// <summary>Next entry for host directory reads.</summary>
     public long DirectoryOffset { get; set; }
+
+    /// <summary>Sys->FD field storage; fd is the only member.</summary>
+    public byte[] Data { get; }
 }

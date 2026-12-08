@@ -106,6 +106,38 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "chartest32.dis")]
+    [InlineData(WordSize.Bits64, "chartest64.dis")]
+    public void Byte_and_char_conversion_handle_utf8_and_fd_fields(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "chartest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("char-ok\n", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "fprinttest32.dis")]
+    [InlineData(WordSize.Bits64, "fprinttest64.dis")]
+    public void Fprint_writes_through_fildes(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var module = DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize);
+        var result = vm.Run(module, 100_000, new[] { "fprinttest" });
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("fprint-ok\n", output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "argtest32.dis")]
     [InlineData(WordSize.Bits64, "argtest64.dis")]
     public void Entry_context_stays_nil_and_argv_is_the_second_parameter(WordSize wordSize, string fixture)
@@ -317,6 +349,17 @@ public class SysTests
         Assert.Equal(
             new[] { "fildes", "fprint", "open", "read", "write" },
             module.LinkageDescriptors[0].Imports.Select(i => i.Name).ToArray());
+    }
+
+    [Fact]
+    public void Native_sys_exports_dial_stub_for_limbo_imports()
+    {
+        var output = new StringWriter();
+        var sys = SysNative.Create(output, Path.GetTempPath(), new MemoryStream());
+        Assert.True(sys.TryGet("dial", out var fn, out _));
+        Assert.NotNull(fn);
+        Assert.True(sys.TryGet("mount", out _, out _));
+        Assert.True(sys.TryGet("unmount", out _, out _));
     }
 
 }

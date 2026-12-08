@@ -24,7 +24,16 @@ public class CompatibilitySweepTests
                 {
                     var module = DisModule.Load(path, ws);
                     var vm = new DisVm(ws, TextWriter.Null);
+                    string treeRoot = ws == WordSize.Bits32
+                        ? "/home/scott/Repo/purgatorio"
+                        : "/home/scott/Repo/purgatorio-64";
+                    if (Directory.Exists(treeRoot))
+                        vm.ModuleRoot = treeRoot;
                     vm.RegisterNativeModule(SysNative.Create(TextWriter.Null, Path.GetTempPath(), Stream.Null));
+                    vm.RegisterNativeModule(MathNative.Create());
+                    vm.RegisterNativeModule(CryptNative.Create());
+                    vm.RegisterNativeModule(IPintsNative.Create());
+                    vm.RegisterNativeModule(KeyringNative.Create());
                     var draw = DrawNative.Create(vm, new HeadlessDisplayHost());
                     draw.FontPath = Path.Combine(FixtureRoot, "fonts", "ascii.6x10.font");
                     vm.RegisterNativeModule(draw.Module);
