@@ -22,52 +22,116 @@ public static class SysNative
     /// <paramref name="sandboxRoot"/>.
     /// </summary>
     /// <returns>A module bindable with <see cref="DisVm.RegisterNativeModule"/>.</returns>
+    /// <summary>
+    /// The signature of every Sys function this module exports with one, as
+    /// libinterp/sysmod.h's Runtab gives it (generated from module/sys.m; link.c's
+    /// linkm compares name and signature). A host's own $Sys exports these
+    /// (docs/HOSTING.md H4.1).
+    /// </summary>
+    public static IReadOnlyDictionary<string, int> Signatures { get; } = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["fildes"] = unchecked((int)0x1478f993),
+        ["print"] = unchecked((int)0xac849033),
+        ["fprint"] = unchecked((int)0xf46486c8),
+        ["sleep"] = unchecked((int)0xe67bf126),
+        ["open"] = unchecked((int)0x8f477f99),
+        ["create"] = unchecked((int)0x54db77d9),
+        ["read"] = 0x7cfef557,
+        ["write"] = 0x7cfef557,
+        ["sprint"] = 0x4c0624b6,
+        ["aprint"] = 0x77442d46,
+        ["millisec"] = 0x616977e8,
+        ["seek"] = unchecked((int)0xaeccaddb),
+        ["byte2char"] = 0x3d6094f9,
+        ["char2byte"] = 0x2ba5ab41,
+        ["pctl"] = 0x5df27fb,
+        ["dup"] = 0x6584767b,
+        ["chdir"] = unchecked((int)0xc6935858),
+        ["remove"] = unchecked((int)0xc6935858),
+        ["tokenize"] = 0x57338f20,
+        ["stat"] = 0x319328dd,
+        ["fstat"] = unchecked((int)0xda4499c2),
+        ["dirread"] = 0x72210d71,
+        ["bind"] = 0x66326d91,
+        ["mount"] = 0x74c17b3a,
+        ["export"] = 0x6fc6dc03,
+        ["unmount"] = 0x21e337e3,
+        ["wstat"] = 0x56b02096,
+        ["fwstat"] = 0x50a6c7e0,
+        ["stream"] = unchecked((int)0xb9e8f9ea),
+        ["fd2path"] = 0x749c6042,
+        ["iounit"] = 0x5583b730,
+        ["fversion"] = unchecked((int)0xfe9c0a06),
+        ["utfbytes"] = 0x1d4a1f4,
+        ["pread"] = 0x9d8aac6,
+        ["pipe"] = 0x1f2c52ea,
+        ["pwrite"] = 0x9d8aac6,
+        ["readn"] = 0x7cfef557,
+        ["werrstr"] = unchecked((int)0xc6935858),
+    };
+
+    private static DisNativeModule Sig(this DisNativeModule m, string name, DisNativeFunction fn)
+        => m.Export(name, Signatures[name], fn);
+
+    /// <summary>
+    /// Exports onto <paramref name="module"/> the Sys functions that need no kernel:
+    /// sprint, aprint, byte2char, char2byte, utfbytes and tokenize, with their
+    /// signatures (docs/HOSTING.md H4.2).
+    /// </summary>
+    public static DisNativeModule AddPure(DisNativeModule module) => module
+        .Sig("sprint", SysState.Sprint)
+        .Sig("aprint", SysState.Aprint)
+        .Sig("byte2char", SysState.Byte2Char)
+        .Sig("char2byte", SysState.Char2Byte)
+        .Sig("utfbytes", SysState.UtfBytes)
+        .Sig("tokenize", SysState.Tokenize);
+
+    /// <summary>
+    /// The text print, fprint and sprint produce for <paramref name="format"/>, with the
+    /// arguments from native argument <paramref name="firstArg"/> on; %r is
+    /// <see cref="DisVm.LastError"/> (docs/HOSTING.md H4.3).
+    /// </summary>
+    public static string Format(DisVm vm, DisFrame frame, string format, int firstArg)
+        => SysState.Format(vm, frame, format, firstArg);
+
     public static DisNativeModule Create(TextWriter output, string? sandboxRoot = null, Stream? stdin = null)
     {
         var sys = new SysState(output, sandboxRoot ?? Directory.GetCurrentDirectory(), stdin ?? Console.OpenStandardInput());
-        return new DisNativeModule("Sys")
-            // fildes is a real Sys function and is required by every command
-            // that talks to stdin/stdout (echo, cat); see module/sys.m.
-            // Signatures transcribed from libinterp/sysmod.h Runtab, which is
-            // generated from module/sys.m; link.c linkm compares name + sig.
-            .Export("fildes", unchecked((int)0x1478f993), sys.Fildes)
-            .Export("print", unchecked((int)0xac849033), sys.Print)
-            .Export("fprint", unchecked((int)0xf46486c8), sys.Fprint)
-            .Export("sleep", unchecked((int)0xe67bf126), sys.Sleep)
-            .Export("open", unchecked((int)0x8f477f99), sys.Open)
-            .Export("create", unchecked((int)0x54db77d9), sys.Create)
-            .Export("read", 0x7cfef557, sys.Read)
-            .Export("write", 0x7cfef557, sys.Write)
-            .Export("sprint", 0x4c0624b6, sys.Sprint)
-            .Export("aprint", 0x77442d46, sys.Aprint)
-            .Export("millisec", 0x616977e8, sys.Millisec)
-            .Export("seek", unchecked((int)0xaeccaddb), sys.Seek)
-            .Export("byte2char", 0x3d6094f9, sys.Byte2Char)
-            .Export("char2byte", 0x2ba5ab41, sys.Char2Byte)
-            .Export("pctl", 0x5df27fb, sys.Pctl)
-            .Export("dup", 0x6584767b, sys.Dup)
-            .Export("chdir", unchecked((int)0xc6935858), sys.Chdir)
-            .Export("remove", unchecked((int)0xc6935858), sys.Remove)
-            .Export("tokenize", 0x57338f20, sys.Tokenize)
-            .Export("stat", 0x319328dd, sys.Stat)
-            .Export("fstat", unchecked((int)0xda4499c2), sys.Stat)
-            .Export("dirread", 0x72210d71, sys.Dirread)
-            .Export("bind", 0x66326d91, sys.Bind)
-            .Export("mount", 0x74c17b3a, sys.Namespace)
-            .Export("export", 0x6fc6dc03, sys.Namespace)
-            .Export("unmount", 0x21e337e3, sys.Unmount)
-            .Export("wstat", 0x56b02096, sys.Namespace)
-            .Export("fwstat", 0x50a6c7e0, sys.Namespace)
-            .Export("stream", unchecked((int)0xb9e8f9ea), sys.Namespace)
-            .Export("fd2path", 0x749c6042, sys.Fd2Path)
-            .Export("iounit", 0x5583b730, sys.Iounit)
-            .Export("fversion", unchecked((int)0xfe9c0a06), sys.Fversion)
-            .Export("utfbytes", 0x1d4a1f4, sys.UtfBytes)
-            .Export("pread", 0x9d8aac6, sys.Pread)
-            .Export("pipe", 0x1f2c52ea, sys.Pipe)
-            .Export("pwrite", 0x9d8aac6, sys.Pwrite)
-            .Export("readn", 0x7cfef557, sys.Readn)
-            .Export("werrstr", unchecked((int)0xc6935858), sys.Werrstr)
+        // fildes is a real Sys function and is required by every command
+        // that talks to stdin/stdout (echo, cat); see module/sys.m.
+        return AddPure(new DisNativeModule("Sys"))
+            .Sig("fildes", sys.Fildes)
+            .Sig("print", sys.Print)
+            .Sig("fprint", sys.Fprint)
+            .Sig("sleep", sys.Sleep)
+            .Sig("open", sys.Open)
+            .Sig("create", sys.Create)
+            .Sig("read", sys.Read)
+            .Sig("write", sys.Write)
+            .Sig("millisec", sys.Millisec)
+            .Sig("seek", sys.Seek)
+            .Sig("pctl", sys.Pctl)
+            .Sig("dup", sys.Dup)
+            .Sig("chdir", sys.Chdir)
+            .Sig("remove", sys.Remove)
+            .Sig("stat", sys.Stat)
+            .Sig("fstat", sys.Stat)
+            .Sig("dirread", sys.Dirread)
+            .Sig("bind", sys.Bind)
+            .Sig("mount", sys.Namespace)
+            .Sig("export", sys.Namespace)
+            .Sig("unmount", sys.Unmount)
+            .Sig("wstat", sys.Namespace)
+            .Sig("fwstat", sys.Namespace)
+            .Sig("stream", sys.Namespace)
+            .Sig("fd2path", sys.Fd2Path)
+            .Sig("iounit", sys.Iounit)
+            .Sig("fversion", sys.Fversion)
+            .Sig("pread", sys.Pread)
+            .Sig("pipe", sys.Pipe)
+            .Sig("pwrite", sys.Pwrite)
+            .Sig("readn", sys.Readn)
+            .Sig("werrstr", sys.Werrstr)
             .Export("dial", sys.Dial)
             // close/exit are host extensions: purgatorio-64/module/sys.m has
             // neither; real Limbo reports status with raise "fail:...".
@@ -161,7 +225,7 @@ public static class SysNative
             vm.SetReturnWord(frame, s.Length);
         }
 
-        public void Sprint(DisVm vm, DisFrame frame)
+        public static void Sprint(DisVm vm, DisFrame frame)
         {
             string s = Format(vm, frame, vm.ReadArgString(frame, 0) ?? "", 1);
             vm.SetReturnHandle(frame, vm.Heap.NewString(s).Handle);
@@ -382,7 +446,7 @@ public static class SysNative
         }
 
 
-        public void Aprint(DisVm vm, DisFrame frame)
+        public static void Aprint(DisVm vm, DisFrame frame)
         {
             string s = Format(vm, frame, vm.ReadArgString(frame, 0) ?? "", 1);
             var bytes = Encoding.UTF8.GetBytes(s);
@@ -452,7 +516,7 @@ public static class SysNative
             catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
         }
 
-        public void Tokenize(DisVm vm, DisFrame frame)
+        public static void Tokenize(DisVm vm, DisFrame frame)
         {
             string s = vm.ReadArgString(frame, 0) ?? "";
             string delims = vm.ReadArgString(frame, 1) ?? " \t\n";
@@ -699,7 +763,7 @@ public static class SysNative
             vm.SetReturnHandle(frame, vm.Heap.NewString($"/fd/{fd}").Handle);
         }
 
-        public void UtfBytes(DisVm vm, DisFrame frame)
+        public static void UtfBytes(DisVm vm, DisFrame frame)
         {
             if (vm.ReadArgRef(frame, 0) is not DisArray a) { vm.SetReturnWord(frame, -1); return; }
             int n = vm.ReadArgWord(frame, 1);
@@ -707,7 +771,7 @@ public static class SysNative
             int i = 0;
             while (i < n)
             {
-                byte b = a.Data[i];
+                byte b = a.Data[a.Offset + i]; // a slice's bytes start at its offset
                 int len = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
                 if (len == 0 || i + len > n) break;
                 i += len;
@@ -848,7 +912,7 @@ public static class SysNative
             vm.SetReturnWord(frame, 0);
         }
 
-        public void Byte2Char(DisVm vm, DisFrame frame)
+        public static void Byte2Char(DisVm vm, DisFrame frame)
         {
             if (vm.ReadArgRef(frame, 0) is not DisArray a)
                 throw new DisRuntimeException("Sys->byte2char: bad array");
@@ -901,7 +965,7 @@ public static class SysNative
             vm.Layout.WriteWord(buffer, offset + 2 * w, status);
         }
 
-        public void Char2Byte(DisVm vm, DisFrame frame)
+        public static void Char2Byte(DisVm vm, DisFrame frame)
         {
             int ch = vm.ReadArgWord(frame, 0);
             if (vm.ReadArgRef(frame, 1) is not DisArray a)
@@ -945,7 +1009,7 @@ public static class SysNative
             vm.SetReturnWord(frame, need);
         }
 
-        private string Format(DisVm vm, DisFrame frame, string fmt, int firstArg)
+        public static string Format(DisVm vm, DisFrame frame, string fmt, int firstArg)
         {
             var sb = new StringBuilder();
             int arg = firstArg;

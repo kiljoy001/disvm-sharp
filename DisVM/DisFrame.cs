@@ -58,7 +58,7 @@ public sealed class DisProgFaultEventArgs : EventArgs
 public sealed class DisExecutionResult
 {
     internal DisExecutionResult(DisFrame entryFrame, int exitCode, string? exitMessage,
-        long instructions, byte[] moduleData, IReadOnlyDictionary<int, DisFrame> frames)
+        long instructions, byte[] moduleData, IReadOnlyDictionary<int, DisFrame> frames, bool killed = false)
     {
         EntryFrame = entryFrame;
         ExitCode = exitCode;
@@ -66,7 +66,21 @@ public sealed class DisExecutionResult
         InstructionsExecuted = instructions;
         ModuleData = moduleData;
         Frames = frames;
+        Killed = killed;
     }
+
+    /// <summary>The run was ended by <see cref="DisVm.Kill"/> (docs/HOSTING.md H1).</summary>
+    public bool Killed { get; }
+
+    /// <summary>
+    /// The status as Inferno's sh reads it (docs/HOSTING.md H3): empty after a normal end, the
+    /// reason of an uncaught "fail:reason", the text of any other uncaught exception or of
+    /// Sys->exit, and the given status after a kill.
+    /// </summary>
+    public string Status => Killed ? ExitMessage!
+        : ExitMessage is null ? ""
+        : ExitMessage.StartsWith("fail:", StringComparison.Ordinal) ? ExitMessage[5..]
+        : ExitMessage;
 
     /// <summary>Initial Prog's entry frame; its data holds results.</summary>
     public DisFrame EntryFrame { get; }

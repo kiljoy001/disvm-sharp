@@ -145,6 +145,20 @@ public sealed class DisVm
     /// <exception cref="DisRuntimeException">A runtime fault or unimplemented opcode.</exception>
     public DisExecutionResult Run(DisModule module, long instructionBudget = 1_000_000, string[]? args = null)
     {
+        BeginRun();
+        try
+        {
+            return RunCore(module, instructionBudget, args);
+        }
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private DisExecutionResult RunCore(DisModule module, long instructionBudget, string[]? args)
+    {
+        _killed = false;
         _module = module;
         _mp = CreateModuleData(module);
         _frames.Clear();
@@ -179,8 +193,13 @@ public sealed class DisVm
 
         while (!_halted)
         {
+            if (StopIfKilled())
+                break;
             if (_ready.Count == 0)
             {
+                if (EndWithLastProg && EveryProgDone())
+                    break;
+
                 if (PollAlts())
                 {
                     continue;
@@ -261,9 +280,7 @@ public sealed class DisVm
             }
         }
 
-        var resultFrame = _mainProcess.Frame;
-        return new DisExecutionResult(resultFrame, _exitCode, _exitMessage, _executed,
-            _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
+        return Result();
     }
 
     // emu/port/exception.c's ematch: an exact name, or a prefix ending in '*'.
@@ -351,7 +368,10 @@ public sealed class DisVm
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
             pending = pending.Append(delay).ToArray();
         }
-        var winner = await Task.WhenAny(pending);
+        var kill = _killSignal.Task;
+        var winner = await Task.WhenAny(pending.Append(kill));
+        if (ReferenceEquals(winner, kill))
+            return;
         if (delay is not null && ReferenceEquals(winner, delay))
         {
             AdvanceClock();
@@ -373,7 +393,10 @@ public sealed class DisVm
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
             pending = pending.Append(delay).ToArray();
         }
-        var winner = Task.WhenAny(pending).GetAwaiter().GetResult();
+        var kill = _killSignal.Task;
+        var winner = Task.WhenAny(pending.Append(kill)).GetAwaiter().GetResult();
+        if (ReferenceEquals(winner, kill))
+            return;
         if (delay is not null && ReferenceEquals(winner, delay))
         {
             AdvanceClock();
@@ -414,6 +437,20 @@ public sealed class DisVm
     /// </summary>
     public async Task<DisExecutionResult> RunAsync(DisModule module, long instructionBudget = 1_000_000, string[]? args = null)
     {
+        BeginRun();
+        try
+        {
+            return await RunAsyncCore(module, instructionBudget, args);
+        }
+        finally
+        {
+            EndRun();
+        }
+    }
+
+    private async Task<DisExecutionResult> RunAsyncCore(DisModule module, long instructionBudget, string[]? args)
+    {
+        _killed = false;
         _module = module;
         _mp = CreateModuleData(module);
         _frames.Clear();
@@ -447,8 +484,13 @@ public sealed class DisVm
 
         while (!_halted)
         {
+            if (StopIfKilled())
+                break;
             if (_ready.Count == 0)
             {
+                if (EndWithLastProg && EveryProgDone())
+                    break;
+
                 if (PollAlts())
                 {
                     continue;
@@ -523,9 +565,7 @@ public sealed class DisVm
             }
         }
 
-        var resultFrame = _mainProcess.Frame;
-        return new DisExecutionResult(resultFrame, _exitCode, _exitMessage, _executed,
-            _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames));
+        return Result();
     }
 
     /// <summary>
@@ -826,6 +866,83 @@ public sealed class DisVm
 
     /// <summary>Last native error text, used by %r formatting.</summary>
     public string LastError { get; set; } = "error";
+
+    /// <summary>
+    /// When true, the first Prog's normal end ends only that Prog and the run ends with its last
+    /// Prog, as a kernel host's process does (docs/HOSTING.md H2). When false, as before, the
+    /// first Prog's end ends the run.
+    /// </summary>
+    public bool EndWithLastProg { get; set; }
+
+    // H1: a kill from another thread. _running and _killStatus change under _killLock.
+    private readonly object _killLock = new();
+    private bool _running;
+    private string? _killStatus;
+    private TaskCompletionSource _killSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Ends the current run from any thread (docs/HOSTING.md H1): it returns a result with
+    /// <c>Killed</c> set and this status before the next quantum, or at once while it waits for
+    /// host I/O. The first kill of a run wins; a kill outside a run does nothing.
+    /// </summary>
+    public void Kill(string status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        lock (_killLock)
+        {
+            if (!_running || _killStatus is not null)
+                return;
+            _killStatus = status;
+            _killSignal.TrySetResult();
+        }
+    }
+
+    private bool KillRequested => Volatile.Read(ref _killStatus) is not null;
+
+    private void BeginRun()
+    {
+        lock (_killLock)
+        {
+            if (_running)
+                throw new InvalidOperationException("the VM is already running");
+            _running = true;
+            _killStatus = null;
+            _killSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    private void EndRun()
+    {
+        lock (_killLock)
+            _running = false;
+    }
+
+    // H2: with EndWithLastProg, the run is over when no Prog is left.
+    private bool EveryProgDone()
+    {
+        foreach (var p in _processes)
+            if (p.State != ProcessState.Done)
+                return false;
+        return true;
+    }
+
+    // Called at the top of the run loop: true when a kill has arrived, and the loop then ends the
+    // run with the kill's status.
+    private bool StopIfKilled()
+    {
+        if (!KillRequested)
+            return false;
+        _killed = true;
+        _exitCode = 1;
+        _exitMessage = Volatile.Read(ref _killStatus);
+        return true;
+    }
+
+    private bool _killed;
+
+    private DisExecutionResult Result()
+        => new(_mainProcess!.Frame, _exitCode, _exitMessage, _executed,
+            _mainProcess.Mp, new Dictionary<int, DisFrame>(_frames), _killed);
 
     /// <summary>Stops the VM with the given host exit status/status string.</summary>
     public void RequestExit(int code, string? message = null)
@@ -2336,8 +2453,9 @@ public sealed class DisVm
                 {
                     // Only the initial process ends the VM; a spawned process
                     // simply terminates (xec.c:696-725 leaves the scheduler to
-                    // delprog the finished Prog).
-                    if (ReferenceEquals(_current, _mainProcess))
+                    // delprog the finished Prog). With EndWithLastProg the initial
+                    // Prog ends like any other (docs/HOSTING.md H2).
+                    if (ReferenceEquals(_current, _mainProcess) && !EndWithLastProg)
                         _halted = true;
                     else if (_current is not null)
                         _current.State = ProcessState.Done;
@@ -2444,8 +2562,9 @@ public sealed class DisVm
             }
             case Opcode.IJMP: _pc = Target(inst); return;
             case Opcode.IEXIT:
-                // EXIT ends the current Prog. Only the initial Prog ends the VM.
-                if (ReferenceEquals(_current, _mainProcess))
+                // EXIT ends the current Prog. Only the initial Prog ends the VM,
+                // and with EndWithLastProg not even that (docs/HOSTING.md H2).
+                if (ReferenceEquals(_current, _mainProcess) && !EndWithLastProg)
                     _halted = true;
                 else if (_current is not null)
                     _current.State = ProcessState.Done;

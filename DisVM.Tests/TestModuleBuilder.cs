@@ -57,7 +57,8 @@ public sealed class TestModuleBuilder
     public void AddDefS(string value, int targetOffset)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(value);
-        if (bytes.Length <= 15)
+        // A count nibble of 0 means the count follows as an operand, so "" takes that form.
+        if (bytes.Length is > 0 and <= 15)
             _data.Add((byte)((3 << 4) | bytes.Length));
         else
         {

@@ -1,0 +1,472 @@
+using DisVM;
+
+namespace DisVM.Tests;
+
+// docs/HOSTING.md: what a kernel host (Fog) needs from the VM, by requirement number.
+public class HostingTests
+{
+    private static string FixtureRoot => Path.Combine(AppContext.BaseDirectory, "fixtures");
+
+    // The host's natives: nap sleeps in virtual time, mark counts, park waits on the host's task.
+    private sealed class Host
+    {
+        public int Marks;
+        public bool Completed;
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly ManualResetEventSlim Parked = new();
+
+        public DisNativeModule Module() => new DisNativeModule("Host")
+            .Export("nap", (vm, frame) => vm.SleepCurrent(vm.ReadArgWord(frame, 0)))
+            .Export("mark", (vm, frame) => Marks++)
+            .Export("park", (vm, frame) =>
+            {
+                vm.BlockCurrentOn(Release.Task, () => Completed = true);
+                Parked.Set();
+            });
+    }
+
+    private const int Nap = 0, Mark = 1, Park = 2;
+
+    // MP0 "Host", MP1 a raise string. Calls host function `fn` from a frame whose locals 0 and 1
+    // hold the module and the callee frame.
+    private sealed class Program
+    {
+        public readonly TestModuleBuilder B;
+        public readonly int W, Group, Entry, Child;
+
+        public Program(WordSize wordSize, string raise = "fail:x")
+        {
+            B = new TestModuleBuilder(wordSize);
+            W = B.Word;
+            B.AddType(2 * W, 0xc0);
+            Entry = B.AddFrameType(3);
+            Child = B.AddFrameType(3);
+            B.AddDefS("Host", 0);
+            B.AddDefS(raise, W);
+            Group = B.AddLinkage("nap", "mark", "park");
+        }
+
+        public int L(int i) => B.LocalOffset(i);
+
+        public void Call(int fn, int arg = 0)
+        {
+            B.Iload(0, Group, L(0));
+            B.Mframe(L(0), fn, L(1));
+            if (fn == Nap)
+                B.MovwImmToIndirect(arg, L(1), 8 * W);
+            B.Mcall(L(1), fn, L(0));
+        }
+
+        public void Raise()
+        {
+            B.MovwMpToFp(W, L(2));
+            B.Raise(L(2));
+        }
+
+        public void Spawn(int pc)
+        {
+            B.Frame(Child, L(2));
+            B.Spawn(L(2), pc);
+        }
+
+        public DisModule Build() => DisModule.Load(B.Build(0, Entry, dataSize: 2 * W), B.Word == 8 ? WordSize.Bits64 : WordSize.Bits32);
+    }
+
+    // Main spawns a child at `childPc`, then returns or raises; the child naps 10 and marks.
+    private static DisModule SpawnNapMark(WordSize ws, bool mainRaises, string raise = "fail:x")
+    {
+        var p = new Program(ws, raise);
+        int childPc = mainRaises ? 5 : 3;
+        p.Spawn(childPc);                       // 0, 1
+        if (mainRaises) p.Raise();              // 2, 3
+        p.B.Ret();                              // 2 or 4
+        Assert.Equal(childPc, p.B.InstructionCount);
+        p.Call(Nap, 10);
+        p.Call(Mark);
+        p.B.Ret();
+        return p.Build();
+    }
+
+    private static DisVm Vm(WordSize ws, Host host, bool endWithLastProg = false)
+    {
+        var vm = new DisVm(ws) { EndWithLastProg = endWithLastProg };
+        vm.RegisterNativeModule(host.Module());
+        return vm;
+    }
+
+    // ---------- H1: kill from outside ----------
+
+    private static Task<DisExecutionResult> Start(DisVm vm, DisModule m, bool async)
+        => async ? Task.Run(() => vm.RunAsync(m, long.MaxValue)) : Task.Run(() => vm.Run(m, long.MaxValue));
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false, "killed")]
+    [InlineData(WordSize.Bits64, false, "killed")]
+    [InlineData(WordSize.Bits64, true, "killed")]
+    [InlineData(WordSize.Bits64, false, "fail:kept")] // a kill's status is never read as a raise
+    public async Task H1_1_H1_2_KillStopsARunningProg(WordSize ws, bool async, string status)
+    {
+        var p = new Program(ws);
+        p.B.Jmp(0);
+        var vm = Vm(ws, new Host());
+        var run = Start(vm, p.Build(), async);
+        await Task.Delay(100);
+        Assert.False(run.IsCompleted);
+
+        vm.Kill(status);
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(r.Killed);
+        Assert.Equal(status, r.Status);
+        Assert.Equal(1, r.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H1_1_H1_3_KillStopsARunWaitingForIoAndNoCompletionRunsAfter(WordSize ws, bool async)
+    {
+        var p = new Program(ws);
+        p.Call(Park);
+        p.Call(Mark);
+        p.B.Ret();
+        var host = new Host();
+        var vm = Vm(ws, host);
+        var run = Start(vm, p.Build(), async);
+        Assert.True(host.Parked.Wait(5000));
+
+        vm.Kill("gone");
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(r.Killed);
+        Assert.Equal("gone", r.Status);
+
+        host.Release.SetResult();
+        await Task.Delay(50);
+        Assert.False(host.Completed);
+        Assert.Equal(0, host.Marks);
+    }
+
+    [Fact]
+    public async Task H1_1_KillStopsARunWaitingOnASleepersWallClock()
+    {
+        // A sleeper beside parked I/O waits in wall time; a kill does not wait for it.
+        var q = new Program(WordSize.Bits64);
+        q.Spawn(6);           // 0, 1
+        q.Call(Park);         // 2, 3, 4
+        q.B.Ret();            // 5
+        Assert.Equal(6, q.B.InstructionCount);
+        q.Call(Nap, 60_000);  // child
+        q.B.Ret();
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host);
+        var run = Start(vm, q.Build(), async: false);
+        Assert.True(host.Parked.Wait(5000));
+        await Task.Delay(50);
+
+        vm.Kill("k");
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(r.Killed);
+    }
+
+    [Fact]
+    public async Task H1_4_TheFirstKillWins()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.B.Jmp(0);
+        var vm = Vm(WordSize.Bits64, new Host());
+        var run = Start(vm, p.Build(), async: false);
+        await Task.Delay(50);
+        vm.Kill("first");
+        vm.Kill("second");
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("first", r.Status);
+    }
+
+    [Fact]
+    public void H1_4_AKillOutsideARunDoesNotAffectTheNextRun()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.Call(Mark);
+        p.B.Ret();
+        var m = p.Build();
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host);
+
+        vm.Kill("early");
+        var first = vm.Run(m);
+        Assert.False(first.Killed);
+        Assert.Equal("", first.Status);
+
+        vm.Kill("late");
+        var second = vm.Run(m);
+        Assert.False(second.Killed);
+        Assert.Equal(2, host.Marks);
+    }
+
+    [Fact]
+    public async Task H1_5_ASecondRunWhileRunningIsRefused()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.B.Jmp(0);
+        var m = p.Build();
+        var vm = Vm(WordSize.Bits64, new Host());
+        var run = Start(vm, m, async: false);
+        await Task.Delay(50);
+
+        Assert.Contains("already running", Assert.Throws<InvalidOperationException>(() => vm.Run(m)).Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => vm.RunAsync(m));
+        Assert.Throws<ArgumentNullException>(() => vm.Kill(null!));
+        Assert.False(run.IsCompleted);
+        vm.Kill("k");
+        Assert.Equal("k", (await run.WaitAsync(TimeSpan.FromSeconds(5))).Status);
+    }
+
+    // ---------- H2: the run ends with its last Prog ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H2_1_ByDefaultTheFirstProgsReturnEndsTheRun(WordSize ws)
+    {
+        var host = new Host();
+        var r = Vm(ws, host).Run(SpawnNapMark(ws, mainRaises: false));
+        Assert.Equal(0, host.Marks);
+        Assert.Equal("", r.Status);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H2_2_WithEndWithLastProgTheRunWaitsForEveryProg(WordSize ws, bool async)
+    {
+        var host = new Host();
+        var vm = Vm(ws, host, endWithLastProg: true);
+        var m = SpawnNapMark(ws, mainRaises: false);
+        var r = async ? await vm.RunAsync(m) : vm.Run(m);
+        Assert.Equal(1, host.Marks);
+        Assert.Equal("", r.Status);
+        Assert.False(r.Killed);
+        Assert.Equal(10, vm.CurrentTimeMs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void H2_3_AnUncaughtExceptionInTheFirstProgEndsTheRunAtOnce(bool endWithLastProg)
+    {
+        var host = new Host();
+        var r = Vm(WordSize.Bits64, host, endWithLastProg).Run(SpawnNapMark(WordSize.Bits64, mainRaises: true));
+        Assert.Equal(0, host.Marks);
+        Assert.Equal("x", r.Status);
+        Assert.Equal(1, r.ExitCode);
+    }
+
+    [Fact]
+    public void H2_3_AnUncaughtExceptionInAnotherProgEndsOnlyThatProg()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.Spawn(6);           // 0, 1: raises
+        p.Spawn(9);           // 2, 3: naps and marks
+        p.B.Ret();            // 4
+        p.B.Ret();            // 5 (unused)
+        Assert.Equal(6, p.B.InstructionCount);
+        p.Raise();            // 6, 7
+        p.B.Ret();            // 8
+        Assert.Equal(9, p.B.InstructionCount);
+        p.Call(Nap, 5);
+        p.Call(Mark);
+        p.B.Ret();
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host, endWithLastProg: true);
+        var r = vm.Run(p.Build());
+        Assert.Equal(1, host.Marks);
+        Assert.Equal("", r.Status);
+        Assert.Single(vm.Faults);
+    }
+
+    [Fact]
+    public void H2_4_ProgsLeftBlockedForeverAreADeadlock()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.Spawn(3);              // 0, 1
+        p.B.Ret();               // 2
+        p.B.Newcw(0, p.L(0));    // 3: child
+        p.B.Recv(p.L(0), p.L(1));
+        p.B.Ret();
+        var vm = Vm(WordSize.Bits64, new Host(), endWithLastProg: true);
+        var e = Assert.Throws<DisRuntimeException>(() => vm.Run(p.Build()));
+        Assert.Contains("deadlock", e.Message);
+    }
+
+    // ---------- H3: status ----------
+
+    [Theory]
+    [InlineData("fail:boom", "boom", 1)]
+    [InlineData("fail:", "", 1)]
+    [InlineData("boom", "boom", 0)]
+    public void H3_AnUncaughtRaiseGivesInfernosStatus(string raise, string status, int exitCode)
+    {
+        var p = new Program(WordSize.Bits64, raise);
+        p.Raise();
+        var r = Vm(WordSize.Bits64, new Host()).Run(p.Build());
+        Assert.Equal(status, r.Status);
+        Assert.Equal(exitCode, r.ExitCode);
+        Assert.Equal(raise, r.ExitMessage);
+        Assert.False(r.Killed);
+    }
+
+    [Fact]
+    public void H3_ReturningFromInitIsTheEmptyStatus()
+    {
+        var p = new Program(WordSize.Bits64);
+        p.B.Ret();
+        var r = Vm(WordSize.Bits64, new Host()).Run(p.Build());
+        Assert.Equal("", r.Status);
+        Assert.Null(r.ExitMessage);
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("fail:oops", "oops")]
+    [InlineData("bye", "bye")]
+    public void H3_SysExitIsReadAsAnUncaughtException(string? why, string status)
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        int w = b.Word;
+        b.AddType(2 * w, 0xc0);
+        int entry = b.AddFrameType(2);
+        int mod = b.LocalOffset(0), frame = b.LocalOffset(1);
+        b.AddDefS("Sys", 0);
+        if (why is not null)
+            b.AddDefS(why, w); // otherwise MP1 stays H, a nil string
+        int group = b.AddLinkage("exit");
+        b.Iload(0, group, mod);
+        b.Mframe(mod, 0, frame);
+        b.MovwMpToFrameIndirect(w, frame, 8 * w);
+        b.Mcall(frame, 0, mod);
+        b.Ret();
+
+        var vm = new DisVm(WordSize.Bits64);
+        vm.RegisterNativeModule(SysNative.Create(TextWriter.Null, Path.GetTempPath()));
+        var r = vm.Run(DisModule.Load(b.Build(0, entry, dataSize: 2 * w), WordSize.Bits64));
+        Assert.Equal(status, r.Status);
+    }
+
+    // ---------- H4: Sys building blocks ----------
+
+    private static readonly string[] Pure = ["sprint", "aprint", "byte2char", "char2byte", "utfbytes", "tokenize"];
+
+    [Fact]
+    public void H4_1_SignaturesAreSysNativesOwn()
+    {
+        var sys = SysNative.Create(TextWriter.Null, Path.GetTempPath(), Stream.Null);
+        Assert.NotEmpty(SysNative.Signatures);
+        foreach (var (name, sig) in SysNative.Signatures)
+        {
+            Assert.True(sys.TryGet(name, out _, out int exported), name);
+            Assert.Equal(sig, exported);
+        }
+        // spot checks against libinterp/sysmod.h
+        Assert.Equal(unchecked((int)0x1478f993), SysNative.Signatures["fildes"]);
+        Assert.Equal(unchecked((int)0xac849033), SysNative.Signatures["print"]);
+        Assert.Equal(0x7cfef557, SysNative.Signatures["read"]);
+        Assert.Equal(0x57338f20, SysNative.Signatures["tokenize"]);
+        Assert.False(SysNative.Signatures.ContainsKey("close"));
+        Assert.False(SysNative.Signatures.ContainsKey("exit"));
+    }
+
+    [Fact]
+    public void H4_2_AddPureExportsOnlyThePureFunctionsWithTheirSignatures()
+    {
+        var m = SysNative.AddPure(new DisNativeModule("Sys"));
+        Assert.Equal(Pure.Length, m.FunctionCount);
+        foreach (var name in Pure)
+        {
+            Assert.True(m.TryGet(name, out _, out int sig), name);
+            Assert.Equal(SysNative.Signatures[name], sig);
+        }
+        Assert.False(m.TryGet("open", out _, out _));
+        Assert.False(m.TryGet("print", out _, out _));
+    }
+
+    // A host's own $Sys: AddPure plus fildes, print, werrstr and pctl of its own, print using Format.
+    private static DisNativeModule HostSys(TextWriter output) => SysNative.AddPure(new DisNativeModule("Sys"))
+        .Export("fildes", SysNative.Signatures["fildes"], (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewFd(vm.ReadArgWord(f, 0), true, true).Handle))
+        .Export("print", SysNative.Signatures["print"], (vm, f) =>
+        {
+            string s = SysNative.Format(vm, f, vm.ReadArgString(f, 0) ?? "", 1);
+            output.Write(s);
+            vm.SetReturnWord(f, s.Length);
+        })
+        .Export("werrstr", SysNative.Signatures["werrstr"], (vm, f) =>
+        {
+            vm.LastError = vm.ReadArgString(f, 0) ?? "";
+            vm.SetReturnWord(f, 0);
+        })
+        .Export("pctl", SysNative.Signatures["pctl"], (vm, f) => vm.SetReturnWord(f, 0));
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H4_2_H4_3_H4_4_AHostSysRunsTheSameAsSysNative(WordSize ws)
+    {
+        var fixture = Path.Combine(FixtureRoot, "sys", ws == WordSize.Bits64 ? "hosttest64.dis" : "hosttest32.dis");
+        string Run(DisNativeModule sys, StringWriter output)
+        {
+            var vm = new DisVm(ws, output);
+            vm.RegisterNativeModule(sys);
+            var r = vm.Run(DisModule.Load(fixture, ws), 100_000, ["hosttest"]);
+            Assert.True(r.ExitCode == 0, r.ExitMessage);
+            return output.ToString();
+        }
+
+        var own = new StringWriter();
+        var native = new StringWriter();
+        Assert.Equal("3 3 3 k=7 3 8364 3 1 why\n", Run(HostSys(own), own));
+        Assert.Equal("3 3 3 k=7 3 8364 3 1 why\n", Run(SysNative.Create(native, Path.GetTempPath(), Stream.Null), native));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "chartest32.dis", "char-ok\n")]
+    [InlineData(WordSize.Bits64, "chartest64.dis", "char-ok\n")]
+    [InlineData(WordSize.Bits32, "systest32.dis", "")]
+    public void H4_2_InfernoFixturesRunOnAHostSys(WordSize ws, string fixture, string expected)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(ws, output);
+        vm.RegisterNativeModule(HostSys(output));
+        var r = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), ws), 100_000, ["t"]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal(expected, output.ToString());
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H4_2_InfernosEchoRunsOnAHostSys(WordSize ws)
+    {
+        // echo writes through fildes(1) and sys->write, and imports fprint for its error; the host
+        // supplies both.
+        var output = new MemoryStream();
+        var sys = HostSys(TextWriter.Null)
+            .Export("write", SysNative.Signatures["write"], (vm, f) =>
+            {
+                var fd = (DisFd)vm.ReadArgRef(f, 0)!;
+                var a = (DisArray)vm.ReadArgRef(f, 1)!;
+                int n = vm.ReadArgWord(f, 2);
+                Assert.Equal(1, fd.Fd);
+                output.Write(a.Data, a.Offset, n);
+                vm.SetReturnWord(f, n);
+            })
+            .Export("fprint", SysNative.Signatures["fprint"], (vm, f) =>
+                vm.SetReturnWord(f, SysNative.Format(vm, f, vm.ReadArgString(f, 1) ?? "", 2).Length));
+        var vm = new DisVm(ws);
+        vm.RegisterNativeModule(sys);
+        var dir = ws == WordSize.Bits64 ? "purgatorio64" : "purgatorio32";
+        var r = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, dir, "echo.dis"), ws), 1_000_000, ["echo", "hello", "fog"]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal("hello fog\n", System.Text.Encoding.UTF8.GetString(output.ToArray()));
+    }
+}
