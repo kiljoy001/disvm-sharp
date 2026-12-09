@@ -157,6 +157,16 @@ public sealed class DisModule
         return Load(ms.ToArray(), wordSize, source);
     }
 
+    // A data item's payload: count items of size bytes, which must be in the image; a count whose
+    // payload passes int's range is a malformed image, not an overflow.
+    private static int PayloadLength(DisReader r, int count, int size)
+    {
+        long length = (long)count * size;
+        if (count < 0 || length > r.Remaining)
+            throw r.Error($"truncated data: need {length} bytes, have {r.Remaining}");
+        return (int)length;
+    }
+
     /// <summary>Parses an in-memory .dis image in the given word-size ABI.</summary>
     /// <exception cref="DisFormatException">Bad magic, truncation or malformed section.</exception>
     public static DisModule Load(byte[] image, WordSize wordSize, string source = "<bytes>")
@@ -307,7 +317,7 @@ public sealed class DisModule
                     r.Skip(n);
                     break;
                 case 2: // DEFW: file stores 32-bit words
-                    payloadLen = checked(n * 4);
+                    payloadLen = PayloadLength(r, n, 4);
                     r.Skip(payloadLen);
                     break;
                 case 3: // DEFS: UTF-8 string bytes
@@ -316,7 +326,7 @@ public sealed class DisModule
                     break;
                 case 4: // DEFF: two 32-bit words per value
                 case 8: // DEFL: two 32-bit words per value
-                    payloadLen = checked(n * 8);
+                    payloadLen = PayloadLength(r, n, 8);
                     r.Skip(payloadLen);
                     break;
                 case 5: // DEFA: type index + element count

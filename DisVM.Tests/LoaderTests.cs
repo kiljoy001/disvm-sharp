@@ -115,4 +115,43 @@ public class LoaderTests
         Assert.Equal(a.Name, b.Name);
         Assert.Equal(a.InstructionCount, b.InstructionCount);
     }
+
+    // Images Fog's fog-dis fuzz target found: a data item whose count times its item size passes
+    // int's range. A malformed image is a DisFormatException, never another exception.
+    [Theory]
+    [InlineData("deff-count-overflow.dis")]
+    [InlineData("data-count-overflow-2.dis")]
+    public void A_data_item_count_past_ints_range_is_a_format_error(string fixture)
+    {
+        var image = File.ReadAllBytes(Path.Combine(FixtureRoot, "fuzz", fixture));
+        Assert.Throws<DisFormatException>(() => DisModule.Load(image, WordSize.Bits64, fixture));
+    }
+
+    // The same for each sized data item: DEFW (4 bytes an item), DEFF and DEFL (8), with the
+    // largest count an operand holds.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void Every_sized_data_items_count_is_checked(int dtype)
+    {
+        var b = new TestModuleBuilder(WordSize.Bits64);
+        b.AddWordType(); // module data
+        int entry = b.AddFrameType(0);
+        b.Ret();
+        var image = b.Build(0, entry, dataSize: 8);
+        // The builder ends the data section with a 0 byte, just before the module name; put a data
+        // item there whose count operand is 0x1fffffff, the largest positive 4-byte operand.
+        int end = DataEnd(image);
+        byte[] item = [(byte)(dtype << 4), 0xdf, 0xff, 0xff, 0xff, 0x00];
+        byte[] patched = [.. image[..end], .. item, .. image[end..]];
+        Assert.Throws<DisFormatException>(() => DisModule.Load(patched, WordSize.Bits64, "patched"));
+    }
+
+    // The offset of the data section's terminating 0, found by loading the image.
+    private static int DataEnd(byte[] image)
+    {
+        var m = DisModule.Load(image, WordSize.Bits64, "probe");
+        return m.DataOffset + m.DataLength - 1;
+    }
 }
