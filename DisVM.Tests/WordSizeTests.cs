@@ -50,7 +50,12 @@ public class WordSizeTests
     public void Malformed_fixture_images_throw_a_format_exception()
     {
         foreach (string file in Directory.GetFiles(Path.Combine(FixtureRoot, "fuzz"), "*.dis"))
-            Assert.Throws<DisFormatException>(() => DisModule.DetectWordSize(File.ReadAllBytes(file)));
+        {
+            var ex = Assert.Throws<DisFormatException>(
+                () => DisModule.DetectWordSize(File.ReadAllBytes(file)));
+            Assert.StartsWith("<detect>:", ex.Message);
+        }
+        Assert.Throws<ArgumentNullException>(() => DisModule.DetectWordSize(null!));
     }
 
     private static byte[] Synthetic(int typeSize, byte pointerMap, int dataSize,

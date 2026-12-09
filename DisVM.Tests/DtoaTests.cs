@@ -85,6 +85,29 @@ public class DtoaTests
     }
 
     [Fact]
+    public void Shortest_suppresses_trailing_zeros()
+    {
+        AssertDtoa(100000, 0, 0, "1", 6, false);
+        AssertDtoa(1000, 0, 0, "1", 4, false);
+        AssertDtoa(0.001, 0, 0, "1", -2, false);
+    }
+
+    [Fact]
+    public void Every_decimal_power_has_one_significant_digit()
+    {
+        for (int i = -300; i <= 300; i++)
+        {
+            double value = Math.Pow(10, i);
+            if (value == 0 || double.IsInfinity(value))
+                continue;
+            var (digits, decpt, sign) = Dtoa.Convert(value, 2, 1);
+            Assert.Equal("1", digits);
+            Assert.Equal(i + 1, decpt);
+            Assert.False(sign);
+        }
+    }
+
+    [Fact]
     public void Zero_keeps_its_sign_and_has_one_decpt()
     {
         AssertDtoa(0.0, 0, 0, "0", 1, false);

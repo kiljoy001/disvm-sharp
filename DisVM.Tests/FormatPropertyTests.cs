@@ -46,6 +46,16 @@ public class FormatPropertyTests
                 case "s":
                     vm.Layout.WriteHandle(frame.Data, at, vm.Heap.NewString(arg).Handle);
                     break;
+                case "r":
+                    break;
+                case "Q":
+                {
+                    string[] parts = arg.Split('\0');
+                    vm.Layout.WriteHandle(frame.Data, at, vm.Heap.NewString(parts[0]).Handle);
+                    vm.Layout.WriteWord(frame.Data, at + vm.Layout.WordBytes,
+                        int.Parse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture));
+                    break;
+                }
                 default:
                     throw new InvalidOperationException("unknown probe kind " + k);
             }
@@ -77,6 +87,8 @@ public class FormatPropertyTests
         b.Ret();
 
         var vm = new DisVm(wordSize);
+        if (kind == "r")
+            vm.LastError = payload;
         vm.RegisterNativeModule(native);
         var result = vm.Run(DisModule.Load(b.Build(0, entry, dataSize: 4 * w), wordSize), 1_000_000);
         if (result.ExitCode != 0)

@@ -35,7 +35,9 @@ internal static class PrintFormat
                 Append(sb, c);
                 continue;
             }
+            // Stryker disable once Equality : at i == Length the scan ends either way
             if (i >= format.Length)
+                // Stryker disable once Statement : falling through also finds no verb and writes nothing
                 break;
 
             // xprint scans the spec itself and rewrites '*' and 'b' before handing it to lib9's fmt.
@@ -150,6 +152,7 @@ internal static class PrintFormat
                 i++;
                 continue;
             }
+            // Stryker disable once Equality : leading zero is insignificant in the number
             if (c >= '0' && c <= '9')
             {
                 int n = 0;
@@ -190,6 +193,7 @@ internal static class PrintFormat
             if (!f.Unsigned && v < 0)
             {
                 neg = true;
+                // Stryker disable once Conditional : unchecked -long.MinValue is the same 2^63 pattern
                 u = v == long.MinValue ? 0x8000000000000000UL : (ulong)(-v);
             }
             else
@@ -277,6 +281,7 @@ internal static class PrintFormat
     // xprint turns %c into lib9's %C, so it is one rune formatted by _runefmt.
     private static void FormatChar(DisVm vm, DisFrame frame, ref int arg, Spec f, bool big, StringBuilder sb)
     {
+        // Stryker disable once Conditional : both branches are truncated to the same low word
         int value = big ? (int)ReadBigArg(vm, frame, ref arg) : ReadWordArg(vm, frame, ref arg);
         if (value < 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
             value = 0xFFFD;
@@ -299,6 +304,7 @@ internal static class PrintFormat
         string s = CString(vm.ReadArgString(frame, arg++));
         var runes = s.EnumerateRunes().ToArray();
         int n = runes.Length;
+        // Stryker disable once Equality : cutting to the precision already present is a no-op
         if (f.HasPrec && n > f.Prec)
             n = f.Prec;
         int pad = f.Width - n;
@@ -324,6 +330,7 @@ internal static class PrintFormat
                 if (r.Value <= ' ' || r.Value == '\'')
                 {
                     quoted = true;
+                    // Stryker disable once Statement : quoted is already true for the remaining runes
                     break;
                 }
             }
@@ -361,6 +368,7 @@ internal static class PrintFormat
     {
         double d = ReadRealArg(vm, frame, ref arg);
         int precision = f.HasPrec ? f.Prec : 6;
+        // Stryker disable once Equality : precision 20 is still 20
         if (precision > 20)
             precision = 20;
         char echr = 'e';
@@ -394,6 +402,7 @@ internal static class PrintFormat
             {
                 (digits, exponent, sign) = Dtoa.Convert(d, 0, precision);
                 precision = digits.Length;
+                // Stryker disable once Equality : equality assigns the same precision it already has
                 if (exponent > precision && exponent <= precision + 4)
                     precision = exponent;
             }
@@ -403,6 +412,8 @@ internal static class PrintFormat
                 precision -= exponent;
             }
             else
+                // Stryker disable once Statement, Update : the g trailing-zero
+                // clamp below always reduces this to ndig-1 after either ++ or --
                 precision--;
         }
 
@@ -419,13 +430,16 @@ internal static class PrintFormat
         {
             if (fixedPoint)
             {
+                // Stryker disable once Equality : equality assigns precision the value it already has
                 if (precision + exponent > ndig)
                 {
                     precision = ndig - exponent;
+                    // Stryker disable once Equality : clamping a zero to zero is a no-op
                     if (precision < 0)
                         precision = 0;
                 }
             }
+            // Stryker disable once Equality, Unary : at equality ndig-1 is already the value
             else if (precision > ndig - 1)
                 precision = ndig - 1;
         }
@@ -496,6 +510,7 @@ internal static class PrintFormat
             }
             b.Append(echr);
             int e = decpt - 1;
+            // Stryker disable once Equality : this branch has decpt > ndigits+5, so e != 0 here
             if (e < 0)
             {
                 b.Append('-');
@@ -591,6 +606,7 @@ internal static class PrintFormat
 
     private static void Pad(StringBuilder sb, int n)
     {
+        // Stryker disable once Equality : a zero pad count is already no padding
         if (n <= 0)
             return;
         if (n > MaxOutput - sb.Length)
