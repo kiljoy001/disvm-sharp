@@ -105,6 +105,23 @@ public class SysTests
         Assert.Equal("math-ok\n", output.ToString());
     }
 
+    // DEFF items, as load.c's canontod reads them: the first word is the double's high half.
+    [Theory]
+    [InlineData(WordSize.Bits32, "realtest32.dis")]
+    [InlineData(WordSize.Bits64, "realtest64.dis")]
+    public void Real_constants_load_with_their_high_word_first(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        vm.RegisterNativeModule(MathNative.Create());
+
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 100_000, ["realtest"]);
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal("16 -3 100 4\n", output.ToString());
+    }
+
     [Theory]
     [InlineData(WordSize.Bits32, "chartest32.dis")]
     [InlineData(WordSize.Bits64, "chartest64.dis")]

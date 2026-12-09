@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackageId>DisVM</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>Scott J. Guyton</Authors>
     <Description>A C# implementation of the Inferno Dis virtual machine, loading and executing real .dis modules in 32- or 64-bit modes.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

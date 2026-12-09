@@ -701,11 +701,11 @@ public sealed class DisVm
                     Layout.WriteHandle(cur, at, s.Handle);
                     break;
                 }
-                case 4: // DEFF: two 4-byte words per value
+                case 4: // DEFF: two 4-byte words per value, the high half first (load.c canontod)
                     for (int i = 0; i < rec.Count; i++)
                     {
-                        int lo = ReadBE32(payload[(i * 8)..]);
-                        int hi = ReadBE32(payload[(i * 8 + 4)..]);
+                        int hi = ReadBE32(payload[(i * 8)..]);
+                        int lo = ReadBE32(payload[(i * 8 + 4)..]);
                         long bits = ((long)(uint)hi << 32) | (uint)lo;
                         Ensure(cur, at + i * 8, 8);
                         Layout.WriteReal(cur, at + i * 8, BitConverter.Int64BitsToDouble(bits));
