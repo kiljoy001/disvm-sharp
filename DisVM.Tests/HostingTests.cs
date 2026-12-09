@@ -14,10 +14,15 @@ public class HostingTests
         public bool Completed;
         public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly ManualResetEventSlim Parked = new();
+        public readonly ManualResetEventSlim Marked = new();
 
         public DisNativeModule Module() => new DisNativeModule("Host")
             .Export("nap", (vm, frame) => vm.SleepCurrent(vm.ReadArgWord(frame, 0)))
-            .Export("mark", (vm, frame) => Marks++)
+            .Export("mark", (vm, frame) =>
+            {
+                Marks++;
+                Marked.Set();
+            })
             .Export("park", (vm, frame) =>
             {
                 vm.BlockCurrentOn(Release.Task, () => Completed = true);
@@ -99,6 +104,19 @@ public class HostingTests
     private static Task<DisExecutionResult> Start(DisVm vm, DisModule m, bool async)
         => async ? Task.Run(() => vm.RunAsync(m, long.MaxValue)) : Task.Run(() => vm.Run(m, long.MaxValue));
 
+    // Runs a program that marks, then loops for ever, and returns once it has marked. A kill or a
+    // second run outside a run means something else, so these tests wait for the mark, which
+    // proves the run has begun, rather than for a guess at the scheduler.
+    private static Task<DisExecutionResult> StartLooping(DisVm vm, Host host, WordSize ws, bool async = false)
+    {
+        var p = new Program(ws);
+        p.Call(Mark);                           // 0, 1, 2
+        p.B.Jmp(p.B.InstructionCount);          // 3
+        var run = Start(vm, p.Build(), async);
+        Assert.True(host.Marked.Wait(TimeSpan.FromSeconds(30)));
+        return run;
+    }
+
     [Theory]
     [InlineData(WordSize.Bits32, false, "killed")]
     [InlineData(WordSize.Bits64, false, "killed")]
@@ -106,11 +124,9 @@ public class HostingTests
     [InlineData(WordSize.Bits64, false, "fail:kept")] // a kill's status is never read as a raise
     public async Task H1_1_H1_2_KillStopsARunningProg(WordSize ws, bool async, string status)
     {
-        var p = new Program(ws);
-        p.B.Jmp(0);
-        var vm = Vm(ws, new Host());
-        var run = Start(vm, p.Build(), async);
-        await Task.Delay(100);
+        var host = new Host();
+        var vm = Vm(ws, host);
+        var run = StartLooping(vm, host, ws, async);
         Assert.False(run.IsCompleted);
 
         vm.Kill(status);
@@ -171,11 +187,9 @@ public class HostingTests
     [Fact]
     public async Task H1_4_TheFirstKillWins()
     {
-        var p = new Program(WordSize.Bits64);
-        p.B.Jmp(0);
-        var vm = Vm(WordSize.Bits64, new Host());
-        var run = Start(vm, p.Build(), async: false);
-        await Task.Delay(50);
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host);
+        var run = StartLooping(vm, host, WordSize.Bits64);
         vm.Kill("first");
         vm.Kill("second");
         var r = await run.WaitAsync(TimeSpan.FromSeconds(5));
@@ -206,12 +220,12 @@ public class HostingTests
     [Fact]
     public async Task H1_5_ASecondRunWhileRunningIsRefused()
     {
-        var p = new Program(WordSize.Bits64);
-        p.B.Jmp(0);
-        var m = p.Build();
-        var vm = Vm(WordSize.Bits64, new Host());
-        var run = Start(vm, m, async: false);
-        await Task.Delay(50);
+        var other = new Program(WordSize.Bits64);
+        other.B.Ret();
+        var m = other.Build();
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host);
+        var run = StartLooping(vm, host, WordSize.Bits64);
 
         Assert.Contains("already running", Assert.Throws<InvalidOperationException>(() => vm.Run(m)).Message);
         await Assert.ThrowsAsync<InvalidOperationException>(() => vm.RunAsync(m));
