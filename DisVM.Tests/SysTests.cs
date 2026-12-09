@@ -159,10 +159,9 @@ public class SysTests
     [InlineData(WordSize.Bits64, "fmtverbs64.dis")]
     public void Print_verbs_match_infernos_output(WordSize wordSize, string fixture)
     {
-        // The Bits32 fixture still fails on real-number lines: purgatorio's 32-bit limbo was
-        // built with the x87 control word at single precision (lib9/setfcr-Linux-386.S reads
-        // its argument from %eax, but Linux i386 passes it on the stack), so its real constants
-        // are rounded to 24 bits. The expected file is right; the fixture is the bug.
+        // fmtverbs32.dis must come from a 32-bit limbo whose x87 runs at double precision:
+        // before purgatorio b7c0d99 (lib9/setfcr-Linux-386.S read its argument from AX, not the
+        // stack) it compiled real constants to 24 bits, and the real lines here caught that.
         var output = new StringWriter();
         var vm = new DisVm(wordSize, output);
         vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
