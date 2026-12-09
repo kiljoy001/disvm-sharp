@@ -155,6 +155,62 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "fmtverbs32.dis")]
+    [InlineData(WordSize.Bits64, "fmtverbs64.dis")]
+    public void Print_verbs_match_infernos_output(WordSize wordSize, string fixture)
+    {
+        // The Bits32 fixture still fails on real-number lines: purgatorio's 32-bit limbo was
+        // built with the x87 control word at single precision (lib9/setfcr-Linux-386.S reads
+        // its argument from %eax, but Linux i386 passes it on the stack), so its real constants
+        // are rounded to 24 bits. The expected file is right; the fixture is the bug.
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 1_000_000, ["fmtverbs"]);
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        var expected = File.ReadAllText(Path.Combine(FixtureRoot, "sys", "fmtverbs.expected"));
+        var actual = output.ToString();
+        var expectedLines = expected.Split('\n');
+        var actualLines = actual.Split('\n');
+        Assert.True(expectedLines.Length == actualLines.Length,
+            $"fmtverbs: {actualLines.Length} lines, expected {expectedLines.Length}");
+        for (int i = 0; i < expectedLines.Length; i++)
+        {
+            string tag = expectedLines[i].Split(' ', 2)[0];
+            Assert.True(actualLines[i] == expectedLines[i],
+                $"fmtverbs line {i + 1} [{tag}]: expected \"{expectedLines[i]}\", got \"{actualLines[i]}\"");
+        }
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "fmtargs32.dis")]
+    [InlineData(WordSize.Bits64, "fmtargs64.dis")]
+    public void Mixed_argument_printing_matches_infernos_output(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 1_000_000, ["fmtargs"]);
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        var expected = File.ReadAllText(Path.Combine(FixtureRoot, "sys", "fmtargs.expected"));
+        var actual = output.ToString();
+        var expectedLines = expected.Split('\n');
+        var actualLines = actual.Split('\n');
+        Assert.True(expectedLines.Length == actualLines.Length,
+            $"fmtargs: {actualLines.Length} lines, expected {expectedLines.Length}");
+        for (int i = 0; i < expectedLines.Length; i++)
+        {
+            string tag = expectedLines[i].Split(' ', 2)[0];
+            Assert.True(actualLines[i] == expectedLines[i],
+                $"fmtargs line {i + 1} [{tag}]: expected \"{expectedLines[i]}\", got \"{actualLines[i]}\"");
+        }
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "argtest32.dis")]
     [InlineData(WordSize.Bits64, "argtest64.dis")]
     public void Entry_context_stays_nil_and_argv_is_the_second_parameter(WordSize wordSize, string fixture)
@@ -287,6 +343,37 @@ public class SysTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("caught\nafter\n", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "boundstest32.dis")]
+    [InlineData(WordSize.Bits64, "boundstest64.dis")]
+    public void Runtime_faults_carry_infernos_exception_texts(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 1_000_000, ["boundstest"]);
+
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal(File.ReadAllText(Path.Combine(FixtureRoot, "sys", "boundstest.expected")), output.ToString());
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "boundsfail32.dis")]
+    [InlineData(WordSize.Bits64, "boundsfail64.dis")]
+    public void Unhandled_bounds_fault_ends_the_run_with_its_text(WordSize wordSize, string fixture)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 1_000_000, ["boundsfail"]);
+
+        Assert.Equal("before\n", output.ToString());
+        Assert.Equal("array bounds error", result.ExitMessage);
+        Assert.Equal("array bounds error", result.Status);
     }
 
     [Fact]

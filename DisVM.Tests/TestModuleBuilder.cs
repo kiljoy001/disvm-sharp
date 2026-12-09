@@ -69,6 +69,27 @@ public sealed class TestModuleBuilder
         _data.AddRange(bytes);
     }
 
+    /// <summary>Emit a DEFA record: an array of <paramref name="count"/> elements at a module-data offset.</summary>
+    public void AddDefA(int typeIndex, int count, int targetOffset)
+    {
+        if (count is > 0 and <= 15)
+            _data.Add((byte)((5 << 4) | count));
+        else
+        {
+            _data.Add(5 << 4);
+            WriteOperand(_data, count);
+        }
+        WriteOperand(_data, targetOffset);
+        _data.Add((byte)(typeIndex >> 24));
+        _data.Add((byte)(typeIndex >> 16));
+        _data.Add((byte)(typeIndex >> 8));
+        _data.Add((byte)typeIndex);
+        _data.Add((byte)(count >> 24));
+        _data.Add((byte)(count >> 16));
+        _data.Add((byte)(count >> 8));
+        _data.Add((byte)count);
+    }
+
     /// <summary>Emit a one-word DEFW record.</summary>
     public void AddDefW(int value, int targetOffset)
     {

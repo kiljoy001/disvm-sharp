@@ -68,6 +68,88 @@ kernel, without copying `SysNative`'s internals.
 * H4.4 `utfbytes` reads a slice of an array (`a[i:]`) at the slice's own offset, as
   `byte2char` and every other array argument is read.
 
+## H5. Print verbs, as Inferno's
+
+`sys->print`, `fprint`, `sprint` and `SysNative.Format` format as `libinterp/runt.c`'s `xprint` over
+`lib9`'s fmt (`dofmt.c`, `fmt.c`, `fmtquote.c`) and `libmath`'s `gfltconv.c`, `g_fmt.c` and `dtoa.c`.
+The expected outputs in `DisVM.Tests/fixtures/sys/fmtverbs.expected` were produced by Inferno's own
+emu (purgatorio-64) running `fmtverbs.b`.
+
+* H5.1 Spec. Between `%` and the verb come flags `-` `+` `#` `,` `u` `b` and space, a width, `.` and a
+  precision, each width or precision a decimal number or `*` (an int argument, consumed in order; a
+  negative `*` width is `-` and its absolute value, as xprint writes it into the format). Parsed as
+  `_fmtdispatch`: `0` before any width is the zero flag, `.` starts the precision, `b` makes the
+  integer argument a big (64-bit).
+* H5.2 Verbs. `%%` writes `%` (width ignored). `%d %o %x %X` format a word, or a big with `b`; `u`
+  makes it unsigned (`%ud` of -1 is 4294967295, `%ubd` 18446744073709551615). Signed `%x %X %o` of a
+  negative value print a minus sign and the magnitude, as `_ifmt` does (`%x` of -1 is `-1`). `_ifmt`'s
+  flags: `+` sign, `#` prefix (`0x`, `0X`, `0` for octal unless it already starts with 0), `,` comma
+  every three digits, precision as a minimum digit count, `0` zero pad to the width unless `-`, `-`
+  left-justify; its digit buffer limits zero padding exactly as `_ifmt`'s `p > buf+3` does.
+  `%c` writes the rune, padded to the width, precision ignored.
+  `%s` writes the string (nil is empty, not `(nil)`), precision a rune count, width in runes.
+  `%q` writes the string quoted as `fmtquote.c` does: unquoted unless empty (or nil) or it holds a
+  rune <= space or a `'`; quoted it is wrapped in `'` with each `'` doubled; `#` always quotes;
+  precision is ignored; width counts the output runes. `%r` is `DisVm.LastError`, flags ignored.
+* H5.3 Reals. `%e %E %f %g %G` take a real as `gfltconv` does: precision defaults to 6 and is capped
+  at 20; digits come from dtoa (mode 0 shortest, 2 significant digits, 3 digits after the point),
+  correctly rounded half to even on the exact binary value; `%g` without width or precision is
+  `g_fmt` (`0.1` is `.1`, `1e10` is `1e+10`, `100000` is `100000`, `1e6` is `1e+06`); `%g` trims
+  trailing zeros unless `#`; the exponent has at least two digits; `+` sign; width pads with spaces
+  (the zero flag is ignored for reals, `-` left-justifies); infinity is `Infinity` or `-Infinity` and
+  NaN `NaN` with the sign bit as a minus (`-NaN` for 0/0 on x86), width applies.
+* H5.4 Not Inferno's: `%Q`, `%S`, `%C` and a space flag are rejected by Limbo's compiler, and
+  `%H` prints a reference count and type pointer; none is implemented. An unrecognised verb writes
+  the text from `%` through it and consumes no argument. The formatter raises nothing but Dis
+  exceptions: a width, precision or digit count that overflows an int, or output over 16 MiB, raises
+  `"out of memory: main"` (`exNomem`).
+* H5.5 Test: `fmtverbs` (both compilers, both word sizes) prints every verb with the widths, flags
+  and precisions of H5.1 to H5.3 and its output equals `fmtverbs.expected` exactly; a property test
+  checks `%d %x %o %X` with width and `-`/`0` flags against a model written from `_ifmt`.
+
+## H6. Runtime exceptions, as Inferno's
+
+A runtime fault Inferno raises with `error(exXxx)` is a Dis exception here too: a Limbo
+`exception e { "text" => ... }` or `"prefix*"` handler catches it, and unhandled it ends the first
+Prog with the text as its status (H3), not a .NET exception out of `Run`. Texts are `libinterp/raise.c`'s.
+
+* H6.1 `"array bounds error"`: an index (`INDX` family) of a nil array or not below the length,
+  compared unsigned; a slice (`SLICEA`, `SLICELA`) or string slice, index or insert (`SLICEC`,
+  `INDC`, `INSC`) out of range; `Sys->byte2char` and `char2byte` out of range.
+* H6.2 `"dereference of nil"`: slicing a nil array to a non-empty range, a nil list's head or tail,
+  assigning a slice into a nil array, and a nil base in indirect addressing.
+* H6.3 `"zero divide"`: `DIV` and `MOD` of every width by zero.
+* H6.4 `"negative array size"`: `NEWA` with a negative length.
+* H6.5 Test: `boundstest` catches each of the above by its exact text, and `"array*"` by prefix;
+  `boundsfail` ends with status `"array bounds error"` and its output so far.
+
+## H10. Word-size detection
+
+A host may be handed a .dis image without being told which ABI it was compiled for.
+`DisModule.DetectWordSize(byte[] image)` returns `WordSize.Bits32` when the image proves it,
+`WordSize.Bits64` when it is consistent with the 64-bit ABI, and throws
+`DisFormatException` when the image is malformed or its signals contradict.
+
+Two independent signals prove Bits32:
+
+* A type descriptor's pointer map has a bit at word `w` with `(w + 1) * 8 > Size`. In a
+  64-bit image every marked word lies inside the descriptor at 8-byte strides.
+* A top-level module-data pointer item (`DEFS` or `DEFA`) has an mp target offset
+  `= 4 (mod 8)`. A 64-bit image places every pointer item at an 8-byte boundary.
+
+An image with neither signal is returned as Bits64. That is the residual ambiguity: a
+32-bit image whose descriptors and data happen to need no proof is indistinguishable
+from a 64-bit image, and no signal from the image itself proves 64-bit. A signal that a
+pointer bit lies beyond even the 4-byte extent, while another signal proves Bits32, is
+a contradiction and raises `DisFormatException`.
+
+Measured over the test fixtures, the first signal proves all 230 32-bit modules and none of
+the 64-bit modules; the second proves 228 of the 230 (two sweep32 images have no misaligned
+top-level pointer item). Neither produces a false Bits32 on any 64-bit fixture.
+
+`DisModule.Load(byte[] image, string source)` detects the size and then loads the image
+with `Load(image, size, source)`.
+
 ## Later
 
 Each comes with the Fog slice that first needs it (Fog's Dis.md, items 2 to 6):

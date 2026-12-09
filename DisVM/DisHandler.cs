@@ -9,6 +9,9 @@ public sealed class DisHandler
 
     public required int DefaultPc { get; init; }
 
+    /// <summary>Byte offset in the frame of the exception variable (load.c handler eoff).</summary>
+    public required int Eoff { get; init; }
+
     public required IReadOnlyList<DisExceptionCase> Cases { get; init; }
 }
 

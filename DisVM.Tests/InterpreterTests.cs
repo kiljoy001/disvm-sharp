@@ -259,6 +259,8 @@ public class InterpreterTests
 
         var module = DisModule.Load(b.Build(0, frame, dataSize: b.Word), WordSize.Bits64);
         var vm = new DisVm(WordSize.Bits64);
-        Assert.Throws<DisRuntimeException>(() => vm.Run(module));
+        var result = vm.Run(module);
+        Assert.Equal("zero divide", result.Status);
+        Assert.Equal("zero divide", result.ExitMessage);
     }
 }

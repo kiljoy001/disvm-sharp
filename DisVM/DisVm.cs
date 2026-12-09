@@ -323,6 +323,8 @@ public sealed class DisVm
                 _frame = frame;
                 _module = frame.Module;
                 _mp = frame.Instance?.Mp ?? _mp;
+                if (h.Eoff >= 0 && h.Eoff + Layout.WordBytes <= frame.Data.Length)
+                    Layout.WriteHandle(frame.Data, h.Eoff, Heap.NewString(value).Handle);
                 _pc = target;
                 return true;
             }
@@ -1527,7 +1529,7 @@ public sealed class DisVm
     {
         int handle = Layout.ReadHandle(buffer, baseOffset);
         if (handle < 0)
-            throw new DisRuntimeException("nil pointer in indirect addressing");
+            throw new DisRaiseException("dereference of nil");
         if (TryDecodeAddress(handle, out var encoded))
             return new Addr(encoded.Buffer!, encoded.Offset + displacement);
         if (_frames.TryGetValue(handle, out var frame))
@@ -1575,6 +1577,8 @@ public sealed class DisVm
     private DisList ListOf(Addr a)
     {
         int h = RdP(a);
+        if (h < 0)
+            throw new DisRaiseException("dereference of nil");
         if (Heap.Resolve(h) is not DisList l)
             throw new DisRuntimeException(
                 $"list operand is not a list (handle {h}, " +
@@ -1653,36 +1657,36 @@ public sealed class DisVm
             case Opcode.IMULL: WrL(Destination(inst), RdL(Middle(inst)) * RdL(Source(inst))); return;
             case Opcode.IDIVB:
             {
-                int s = RdB(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                int s = RdB(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 WrB(Destination(inst), (byte)(RdB(Middle(inst)) / s)); return;
             }
             case Opcode.IDIVW:
             {
-                int s = RdW(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                int s = RdW(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 int m = RdW(Middle(inst));
                 WrW(Destination(inst), (m == int.MinValue && s == -1) ? int.MinValue : m / s); return;
             }
             case Opcode.IDIVL:
             {
-                long s = RdL(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                long s = RdL(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 long m = RdL(Middle(inst));
                 WrL(Destination(inst), (m == long.MinValue && s == -1) ? long.MinValue : m / s); return;
             }
             case Opcode.IDIVF: WrF(Destination(inst), RdF(Middle(inst)) / RdF(Source(inst))); return;
             case Opcode.IMODB:
             {
-                int s = RdB(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                int s = RdB(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 WrB(Destination(inst), (byte)(RdB(Middle(inst)) % s)); return;
             }
             case Opcode.IMODW:
             {
-                int s = RdW(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                int s = RdW(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 int m = RdW(Middle(inst));
                 WrW(Destination(inst), (m == int.MinValue && s == -1) ? 0 : m % s); return;
             }
             case Opcode.IMODL:
             {
-                long s = RdL(Source(inst)); if (s == 0) throw new DisRuntimeException("divide by zero");
+                long s = RdL(Source(inst)); if (s == 0) throw new DisRaiseException("zero divide");
                 long m = RdL(Middle(inst));
                 WrL(Destination(inst), (m == long.MinValue && s == -1) ? 0L : m % s); return;
             }
@@ -2006,6 +2010,8 @@ public sealed class DisVm
                 var t = _frame!.Module.GetType(ti)
                     ?? throw new DisRuntimeException($"NEWA unknown type {ti}");
                 int n = RdW(Source(inst));
+                if (n < 0)
+                    throw new DisRaiseException("negative array size");
                 var a = Heap.AllocateArray(t, n);
                 WrP(Destination(inst), a.Handle); return;
             }
@@ -2054,10 +2060,10 @@ public sealed class DisVm
                 if (source is null)
                 {
                     if (n == 0) return;
-                    throw new DisRuntimeException("nil array slice");
+                    throw new DisRaiseException("dereference of nil");
                 }
                 if (start < 0 || end < start || end > source.Length)
-                    throw new DisRuntimeException("array slice out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 WrP(Destination(inst), Heap.AllocateSlice(source, start, n).Handle);
                 return;
             }
@@ -2069,10 +2075,10 @@ public sealed class DisVm
                 int hd = RdP(Destination(inst));
                 var destination = hd < 0 ? null : Heap.Resolve(hd) as DisArray;
                 if (destination is null)
-                    throw new DisRuntimeException("nil array slice assignment");
+                    throw new DisRaiseException("dereference of nil");
                 int start = RdW(Middle(inst));
                 if (start < 0 || start + source.Length > destination.Length)
-                    throw new DisRuntimeException("array slice assignment out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 int size = destination.ElementType.Size;
                 Array.Copy(source.Data, source.Offset, destination.Data,
                     destination.Offset + start * size, source.Length * size);
@@ -2091,10 +2097,10 @@ public sealed class DisVm
                         WrP(Destination(inst), -1);
                         return;
                     }
-                    throw new DisRuntimeException("string slice out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 }
                 if (start < 0 || end < start || end > source.Length)
-                    throw new DisRuntimeException("string slice out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 int n = end - start;
                 if (n == 0)
                 {
@@ -2192,10 +2198,14 @@ public sealed class DisVm
 
             case Opcode.IINDC:
             {
-                var s = Str(Source(inst));
+                int h = RdP(Source(inst));
+                if (h < 0)
+                    throw new DisRaiseException("dereference of nil");
+                var s = Heap.Resolve(h) as DisString
+                    ?? throw new DisRuntimeException("INDC source is not a string");
                 int i = RdW(Middle(inst));
                 if (i < 0 || i >= s.Length)
-                    throw new DisRuntimeException("string index out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 WrW(Destination(inst), s.Bytes[i]);
                 return;
             }
@@ -2208,7 +2218,7 @@ public sealed class DisVm
                 int index = RdW(Middle(inst));
                 byte value = (byte)RdW(Source(inst));
                 if (index < 0 || index > s.Length)
-                    throw new DisRuntimeException("string insert out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 var bytes = new byte[Math.Max(s.Length, index + 1)];
                 Array.Copy(s.Bytes, bytes, s.Length);
                 bytes[index] = value;
@@ -2218,8 +2228,11 @@ public sealed class DisVm
             case Opcode.ITAIL:
             {
                 int h = RdP(Source(inst));
-                var l = h < 0 ? null : Heap.Resolve(h) as DisList;
-                WrP(Destination(inst), l?.Tail?.Handle ?? -1);
+                if (h < 0)
+                    throw new DisRaiseException("dereference of nil");
+                var l = Heap.Resolve(h) as DisList
+                    ?? throw new DisRuntimeException("TAIL source is not a list");
+                WrP(Destination(inst), l.Tail?.Handle ?? -1);
                 return;
             }
             case Opcode.IHEADP:
@@ -2366,12 +2379,16 @@ public sealed class DisVm
             {
                 int h = RdP(Source(inst));
                 if (Heap.Resolve(h) is not DisArray a)
+                {
+                    if (h < 0)
+                        throw new DisRaiseException("array bounds error");
                     throw new DisRuntimeException("index source is not an array");
+                }
                 int index = (inst.Add & 7) == 2
                     ? inst.Dest1!.Value
                     : RdW(Destination(inst));
                 if (index < 0 || index >= a.Length)
-                    throw new DisRuntimeException("array index out of bounds");
+                    throw new DisRaiseException("array bounds error");
                 int elemSize = op switch
                 {
                     Opcode.IINDW => Layout.WordBytes,

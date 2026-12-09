@@ -1,0 +1,13 @@
+index: array bounds error
+negative: array bounds error
+slice: array bounds error
+string index: array bounds error
+div: zero divide
+mod: zero divide
+nil adt: dereference of nil
+nil array index: array bounds error
+nil array slice: dereference of nil
+nil list hd: dereference of nil
+negative size: negative array size
+string slice: array bounds error
+done

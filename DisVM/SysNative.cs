@@ -918,7 +918,7 @@ public static class SysNative
                 throw new DisRuntimeException("Sys->byte2char: bad array");
             int i = vm.ReadArgWord(frame, 1);
             if (i < 0 || i >= a.Length)
-                throw new DisRuntimeException("array bounds error");
+                throw new DisRaiseException("array bounds error");
 
             var (buffer, offset) = vm.ReturnStorage(frame);
             int w = vm.Layout.WordBytes;
@@ -972,7 +972,7 @@ public static class SysNative
                 throw new DisRuntimeException("Sys->char2byte: bad array");
             int i = vm.ReadArgWord(frame, 2);
             if (i < 0 || i >= a.Length)
-                throw new DisRuntimeException("array bounds error");
+                throw new DisRaiseException("array bounds error");
             if (ch < 0 || ch > 0x10FFFF)
                 ch = 0xFFFD;
 
@@ -1010,58 +1010,6 @@ public static class SysNative
         }
 
         public static string Format(DisVm vm, DisFrame frame, string fmt, int firstArg)
-        {
-            var sb = new StringBuilder();
-            int arg = firstArg;
-            for (int i = 0; i < fmt.Length; i++)
-            {
-                char c = fmt[i];
-                if (c != '%') { sb.Append(c); continue; }
-                if (++i >= fmt.Length) break;
-                bool big = false, unsigned = false;
-                while (i < fmt.Length && (fmt[i] == '-' || fmt[i] == 'u' || fmt[i] == 'b' || char.IsDigit(fmt[i])))
-                {
-                    if (fmt[i] == 'u') unsigned = true;
-                    if (fmt[i] == 'b') big = true;
-                    i++;
-                }
-                if (i >= fmt.Length) break;
-                char spec = fmt[i];
-                switch (spec)
-                {
-                    case '%': sb.Append('%'); break;
-                    case 's':
-                    {
-                        var s = vm.ReadArgString(frame, arg++);
-                        sb.Append(s ?? "(nil)");
-                        break;
-                    }
-                    case 'd':
-                    {
-                        if (big)
-                        {
-                            long v = vm.ReadArgBig(frame, arg++);
-                            sb.Append(unsigned ? ((ulong)v).ToString() : v.ToString());
-                        }
-                        else
-                        {
-                            int v = vm.ReadArgWord(frame, arg++);
-                            sb.Append(unsigned ? ((uint)v).ToString() : v.ToString());
-                        }
-                        break;
-                    }
-                    case 'c':
-                        sb.Append((char)vm.ReadArgWord(frame, arg++));
-                        break;
-                    case 'r':
-                        sb.Append(string.IsNullOrEmpty(vm.LastError) ? "error" : vm.LastError);
-                        break;
-                    default:
-                        sb.Append('%').Append(spec);
-                        break;
-                }
-            }
-            return sb.ToString();
-        }
+            => PrintFormat.Format(vm, frame, fmt, firstArg);
     }
 }
