@@ -20,6 +20,7 @@ public sealed class TestModuleBuilder
     private readonly List<byte> _data = new();
     private readonly List<(int Size, byte[] Map)> _types = new();
     private readonly List<string[]> _ldt = new();
+    private readonly List<(string Name, int Pc, int TypeIndex)> _exports = new();
     private int _instructionCount;
 
     public TestModuleBuilder(WordSize wordSize)
@@ -30,6 +31,9 @@ public sealed class TestModuleBuilder
 
     public int Word => _w;
     public int InstructionCount => _instructionCount;
+
+    /// <summary>Container module name written by <see cref="Build"/>.</summary>
+    public string ModuleName { get; set; } = "Test";
 
     public int AddType(int size, params byte[] map)
     {
@@ -107,6 +111,10 @@ public sealed class TestModuleBuilder
         _ldt.Add(imports);
         return _ldt.Count - 1;
     }
+
+    /// <summary>Export a function for another module's ILOAD link.</summary>
+    public void AddExport(string name, int pc, int typeIndex)
+        => _exports.Add((name, pc, typeIndex));
 
     public int LocalOffset(int localIndex) => (5 + localIndex) * _w;
 
@@ -270,7 +278,7 @@ public sealed class TestModuleBuilder
         WriteOperand(image, _instructionCount);
         WriteOperand(image, dataSize);
         WriteOperand(image, _types.Count);
-        WriteOperand(image, 0);      // lsize
+        WriteOperand(image, _exports.Count); // lsize
         WriteOperand(image, entryPc);
         WriteOperand(image, entryType);
 
@@ -287,10 +295,18 @@ public sealed class TestModuleBuilder
 
         image.AddRange(_data);
         image.Add(0); // end of module data records
-        image.AddRange(System.Text.Encoding.UTF8.GetBytes("Test"));
+        image.AddRange(System.Text.Encoding.UTF8.GetBytes(ModuleName));
         image.Add(0);
 
-        // External links are empty (lsize=0), then the HASLDT groups.
+        // External links (this module's exports), then the HASLDT groups.
+        foreach (var (exportName, pc, typeIndex) in _exports)
+        {
+            WriteOperand(image, pc);
+            WriteOperand(image, typeIndex);
+            image.AddRange(new byte[4]); // 32-bit signature
+            image.AddRange(System.Text.Encoding.UTF8.GetBytes(exportName));
+            image.Add(0);
+        }
         if (_ldt.Count > 0)
         {
             WriteOperand(image, _ldt.Count);

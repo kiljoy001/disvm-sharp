@@ -285,6 +285,95 @@ public class AddressTokenTests
         Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, got));
     }
 
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void A_cross_module_callee_keeps_its_module_data_alive_across_collection(WordSize wordSize)
+    {
+        // B stores the only handle to a fresh array, and the only token into it,
+        // in B's module data, clears its frame locals, then calls a native that
+        // collects. A deliberately keeps the B module reference in a non-pointer
+        // slot, so B's MP is the only root for both; without the executing MP in
+        // the collector's roots the array is freed and the token swept.
+        var b = new TestModuleBuilder(wordSize) { ModuleName = "B" };
+        b.AddType(4 * b.Word, 0xa0);             // MP: array ptr, token, name, result
+        int elem = b.AddWordType();
+        int bFrame = b.AddFrameType(8, 5); // only arr is traced; probe ref must not alias B MP
+        b.AddDefS("Probe", 2 * b.Word);
+        int bGroup = b.AddLinkage("collect");
+
+        int arr = b.LocalOffset(0), idx = b.LocalOffset(1), addr = b.LocalOffset(2),
+            probe = b.LocalOffset(3), callee = b.LocalOffset(4), stale = b.LocalOffset(5),
+            fresh = b.LocalOffset(6), got = b.LocalOffset(7);
+
+        b.Newa(elem, 4, arr);                    // 0
+        b.MovwImm(0, idx);                       // 1
+        b.Indw(addr, arr, idx);                  // 2
+        b.MovwFpToMp(arr, 0);                    // 3: MP[0] = array
+        b.MovwFpToMp(addr, b.Word);              // 4: MP[1] = token
+        b.MovwImm(-1, arr);                      // 5: only MP holds the array
+        b.MovwImm(0, addr);                      // 6: only MP holds the token
+        b.Iload(2 * b.Word, bGroup, probe);      // 7
+        b.Mframe(probe, 0, callee);              // 8
+        b.Mcall(callee, 0, probe);               // 9: collect
+        b.MovwMpToFp(b.Word, stale);             // 10: recover the pre-collect token
+        b.MovwImmToIndirect(42, stale, 0);       // 11: store through it
+        b.MovwMpToFp(0, arr);                    // 12: recover the array
+        b.Indw(fresh, arr, idx);                 // 13
+        b.MovwIndirectToFp(fresh, 0, got);       // 14
+        b.MovwFpToMp(got, 3 * b.Word);            // 15: MP[3] = 42
+        b.Ret();                                 // 16
+        b.AddExport("setup", 0, bFrame);
+        var bModule = DisModule.Load(b.Build(0, bFrame, dataSize: 4 * b.Word), wordSize);
+
+        var a = new TestModuleBuilder(wordSize) { ModuleName = "A" };
+        a.AddType(2 * a.Word, 0x80);             // MP: "B" name
+        int aFrame = a.AddFrameType(2);          // no pointer locals, on purpose
+        a.AddDefS("B", 0);
+        int aGroup = a.AddLinkage("setup");
+        int aMod = a.LocalOffset(0), aCallee = a.LocalOffset(1);
+        a.Iload(0, aGroup, aMod);                // 0
+        a.Mframe(aMod, 0, aCallee);              // 1
+        a.Mcall(aCallee, 0, aMod);               // 2
+        a.Ret();                                 // 3
+        var aModule = DisModule.Load(a.Build(0, aFrame, dataSize: 2 * a.Word), wordSize);
+
+        var vm = new DisVm(wordSize);
+        vm.RegisterModule(bModule);
+        vm.RegisterNativeModule(new DisNativeModule("Probe")
+            .Export("collect", (v, _) => v.CollectGarbage()));
+
+        var result = vm.Run(aModule);
+
+        Assert.Equal(0, result.ExitCode);
+        var instance = Assert.Single(vm.Instances, i => i.Links.Any(l => l.Name == "setup"));
+        Assert.Equal(42, vm.Layout.ReadWord(instance.Mp, 3 * b.Word));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void A_frame_handle_at_the_token_limit_is_not_a_stale_token(WordSize wordSize)
+    {
+        // The first frame handle is 0x20000000, one past the last token. The
+        // stale-token guard must stop below it, not at it.
+        const int firstFrameHandle = 0x20000000;
+        var b = new TestModuleBuilder(wordSize);
+        b.AddWordType();                          // type 0: module data (one word)
+        int frame = b.AddFrameType(3);
+        int addr = b.LocalOffset(0), target = b.LocalOffset(2);
+        b.AddDefW(firstFrameHandle, 0);           // MP[0] = the first frame handle
+
+        b.MovwMpToFp(0, addr);                   // 0
+        b.MovwImmToIndirect(42, addr, target);   // 1: entryFrame[target] = 42
+        b.Ret();                                 // 2
+
+        var vm = new DisVm(wordSize);
+        var result = vm.Run(DisModule.Load(b.Build(0, frame, dataSize: b.Word), wordSize));
+
+        Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, target));
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CaptureArrayStorage(DisVm vm, byte[] frameData, int slotOffset)
     {

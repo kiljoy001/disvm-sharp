@@ -86,6 +86,8 @@ public sealed class DisVm
     internal void SetAddressTokenRange(int start, int limit) => _addresses.SetRange(start, limit);
     /// <summary>Modules registered by name/path for ILOAD.</summary>
     public IReadOnlyDictionary<string, DisModule> Modules => _modules;
+    /// <summary>Module instances created by ILOAD (test hook).</summary>
+    internal IReadOnlyList<ModuleInstance> Instances => _instances;
 
     /// <summary>Currently executing frame (inspection/debugging).</summary>
     public DisFrame? CurrentFrame => _frame;
