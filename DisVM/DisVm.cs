@@ -19,10 +19,9 @@ public sealed class DisVm
     private readonly List<ModuleInstance> _instances = new();
     private readonly Dictionary<int, DisFrame> _frames = new();
     private int _nextGcLive = 32768;
-    private readonly Dictionary<int, (byte[] Buffer, int Offset)> _addresses = new();
+    private readonly AddressTable _addresses = new();
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
-    private int _nextAddress = 0x10000000;
 
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
@@ -76,6 +75,10 @@ public sealed class DisVm
     /// <summary>Host writer used by the native Sys subset.</summary>
     public TextWriter Output { get; }
     public WordSize WordSize => Layout.WordSize;
+    /// <summary>Address tokens currently held by this VM (test hook, docs/ADDRESSES.md).</summary>
+    internal AddressTable Addresses => _addresses;
+    /// <summary>Narrows the token range before a run, so overflow is testable.</summary>
+    internal void SetAddressTokenRange(int start, int limit) => _addresses.SetRange(start, limit);
     /// <summary>Modules registered by name/path for ILOAD.</summary>
     public IReadOnlyDictionary<string, DisModule> Modules => _modules;
 
@@ -988,19 +991,13 @@ public sealed class DisVm
     /// (the C VM stores a raw pointer; handles cannot represent that directly).
     /// </summary>
     private int EncodeAddress(Addr addr)
-    {
-        if (addr.Buffer is null)
-            throw new DisRuntimeException("LEA of an invalid address");
-        int token = _nextAddress++;
-        _addresses[token] = (addr.Buffer, addr.Offset);
-        return token;
-    }
+        => _addresses.Add(addr.Buffer, addr.Offset);
 
     private bool TryDecodeAddress(int value, out Addr addr)
     {
-        if (_addresses.TryGetValue(value, out var p))
+        if (_addresses.TryResolve(value, out byte[] buffer, out int offset))
         {
-            addr = new Addr(p.Buffer, p.Offset);
+            addr = new Addr(buffer, offset);
             return true;
         }
         addr = default;
