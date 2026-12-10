@@ -16,7 +16,7 @@ public class AddressTokenTests
         const int Stores = 2_000_000;
         var b = new TestModuleBuilder(wordSize);
         int elem = b.AddWordType();
-        int frame = b.AddFrameType(5);
+        int frame = b.AddFrameType(5, 5);        // local arr is a ref
         int arr = b.LocalOffset(0), addr = b.LocalOffset(1), idx = b.LocalOffset(2), counter = b.LocalOffset(3);
 
         b.Newa(elem, 8, arr);                    // 0: one array, no further allocation
@@ -183,6 +183,106 @@ public class AddressTokenTests
         Assert.InRange(vm.Addresses.Count, 1, 64); // only the token still in `addr`
         Assert.All(vm.Addresses.Tokens,
             t => Assert.InRange(t, AddressTable.Start, AddressTable.Start + 63));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void A_token_range_value_no_entry_owns_is_a_defined_fault(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        int frame = b.AddFrameType(2);
+        int addr = b.LocalOffset(0), got = b.LocalOffset(1);
+
+        b.MovwImm(AddressTable.Start, addr);     // never issued by this table
+        b.MovwIndirectToFp(addr, 0, got);        // dereference it
+        b.Ret();
+
+        var vm = new DisVm(wordSize);
+        var ex = Assert.Throws<DisRuntimeException>(
+            () => vm.Run(DisModule.Load(b.Build(0, frame), wordSize)));
+        Assert.Contains("stale address token", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void A_token_held_only_in_a_heap_ref_survives_collection(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        b.AddType(2 * b.Word, 0x40);             // module data: token word + name
+        int elem = b.AddWordType();
+        int frame = b.AddFrameType(8, 5, 6, 7, 10); // mod, callee, a, holder
+        b.AddDefS("Probe", b.Word);
+        int group = b.AddLinkage("collect");
+
+        int mod = b.LocalOffset(0), callee = b.LocalOffset(1), a = b.LocalOffset(2),
+            idx = b.LocalOffset(3), addr = b.LocalOffset(4), holder = b.LocalOffset(5),
+            tmp = b.LocalOffset(6), got = b.LocalOffset(7);
+
+        b.Iload(b.Word, group, mod);             // 0
+        b.Mframe(mod, 0, callee);                // 1
+        b.Newa(elem, 4, a);                      // 2
+        b.Newa(elem, 4, holder);                 // 3
+        b.MovwImm(0, idx);                       // 4
+        b.Indw(addr, a, idx);                    // 5: token into a[0]
+        b.Indw(tmp, holder, idx);                // 6
+        b.MovwFpToIndirect(addr, tmp, 0);        // 7: holder[0] = token
+        b.MovwImm(0, addr);                      // 8: the token now lives only in the heap
+        b.Mcall(callee, 0, mod);                 // 9: collect
+        b.Indw(tmp, holder, idx);                // 10
+        b.MovwIndirectToFp(tmp, 0, addr);        // 11: recover the token
+        b.MovwImmToIndirect(42, addr, 0);        // 12: a[0] = 42 through it
+        b.Indw(tmp, a, idx);                     // 13
+        b.MovwIndirectToFp(tmp, 0, got);         // 14
+        b.Ret();                                 // 15
+
+        var vm = new DisVm(wordSize);
+        vm.RegisterNativeModule(new DisNativeModule("Probe")
+            .Export("collect", (v, _) => v.CollectGarbage()));
+        var result = vm.Run(DisModule.Load(b.Build(0, frame, dataSize: 2 * b.Word), wordSize));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, got));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void A_token_held_only_in_module_data_survives_collection(WordSize wordSize)
+    {
+        var b = new TestModuleBuilder(wordSize);
+        b.AddType(2 * b.Word, 0x40);             // module data: token word + name
+        int elem = b.AddWordType();
+        int frame = b.AddFrameType(8, 5, 6, 7);  // mod, callee, a
+        b.AddDefS("Probe", b.Word);
+        int group = b.AddLinkage("collect");
+
+        int mod = b.LocalOffset(0), callee = b.LocalOffset(1), a = b.LocalOffset(2),
+            idx = b.LocalOffset(3), addr = b.LocalOffset(4), tmp = b.LocalOffset(5),
+            got = b.LocalOffset(6);
+
+        b.Iload(b.Word, group, mod);             // 0
+        b.Mframe(mod, 0, callee);                // 1
+        b.Newa(elem, 4, a);                      // 2
+        b.MovwImm(0, idx);                       // 3
+        b.Indw(addr, a, idx);                    // 4: token into a[0]
+        b.MovwFpToMp(addr, 0);                   // 5: token now lives only in module data
+        b.MovwImm(0, addr);                      // 6
+        b.Mcall(callee, 0, mod);                 // 7: collect
+        b.MovwMpToFp(0, addr);                   // 8: recover the token
+        b.MovwImmToIndirect(42, addr, 0);        // 9: a[0] = 42
+        b.Indw(tmp, a, idx);                     // 10
+        b.MovwIndirectToFp(tmp, 0, got);         // 11
+        b.Ret();                                 // 12
+
+        var vm = new DisVm(wordSize);
+        vm.RegisterNativeModule(new DisNativeModule("Probe")
+            .Export("collect", (v, _) => v.CollectGarbage()));
+        var result = vm.Run(DisModule.Load(b.Build(0, frame, dataSize: 2 * b.Word), wordSize));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(42, vm.Layout.ReadWord(result.EntryFrame.Data, got));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

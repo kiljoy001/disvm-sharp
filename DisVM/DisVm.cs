@@ -23,6 +23,11 @@ public sealed class DisVm
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
 
+    // Sweep the address table when it grows past this many entries, even if the
+    // heap does not grow: a loop that only indexes (a[i] = v) allocates nothing.
+    private const int AddressSweepFloor = 65536;
+    private int _nextAddressSweep = AddressSweepFloor;
+
     private readonly Queue<DisProcess> _ready = new();
     private readonly List<DisProcess> _sleeping = new();
     private readonly List<DisProcess> _alts = new();
@@ -170,6 +175,8 @@ public sealed class DisVm
         _faults.Clear();
         _pendingIo.Clear();
         _processes.Clear();
+        _addresses.Reset();
+        _nextAddressSweep = AddressSweepFloor;
         _nextFrame = FirstFrameHandle;
         _nextPid = 0;
         _executed = 0;
@@ -276,10 +283,12 @@ public sealed class DisVm
                 _ready.Enqueue(p);
             }
 
-            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096 ||
+                _addresses.Count >= _nextAddressSweep)
             {
                 CollectGarbage();
                 _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
+                _nextAddressSweep = Math.Max(AddressSweepFloor, _addresses.Count * 2);
             }
         }
 
@@ -464,6 +473,8 @@ public sealed class DisVm
         _faults.Clear();
         _pendingIo.Clear();
         _processes.Clear();
+        _addresses.Reset();
+        _nextAddressSweep = AddressSweepFloor;
         _nextFrame = FirstFrameHandle;
         _nextPid = 0;
         _executed = 0;
@@ -563,10 +574,12 @@ public sealed class DisVm
                 _ready.Enqueue(p);
             }
 
-            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096 ||
+                _addresses.Count >= _nextAddressSweep)
             {
                 CollectGarbage();
                 _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
+                _nextAddressSweep = Math.Max(AddressSweepFloor, _addresses.Count * 2);
             }
         }
 
@@ -576,9 +589,26 @@ public sealed class DisVm
     /// <summary>
     /// Runs a full collection with live Progs as roots: every non-Done Prog's
     /// frame chain, module data and blocked channel are scanned. Channel
-    /// buffers and blocked sender values are traced by the heap.
+    /// buffers and blocked sender values are traced by the heap. Address tokens
+    /// named by no live word are reclaimed (docs/ADDRESSES.md A2).
     /// </summary>
     public void CollectGarbage()
+    {
+        var (liveFrames, roots, raw) = GatherGcRoots();
+        Heap.CollectWithRawRoots(roots, raw);
+        if (_frames.Count > liveFrames.Count)
+        {
+            var dead = new List<int>(_frames.Count - liveFrames.Count);
+            foreach (int fh in _frames.Keys)
+                if (!liveFrames.Contains(fh)) dead.Add(fh);
+            foreach (int fh in dead)
+                _frames.Remove(fh);
+        }
+        SweepAddresses(liveFrames);
+    }
+
+    private (HashSet<int> LiveFrames, List<DisHeapObject?> Roots,
+        List<(byte[] Data, DisTypeDescriptor Type)> Raw) GatherGcRoots()
     {
         var roots = new List<DisHeapObject?>();
         var raw = new List<(byte[] Data, DisTypeDescriptor Type)>();
@@ -588,7 +618,9 @@ public sealed class DisVm
             if (p.State == ProcessState.Done) continue;
             if (p.Channel is not null) roots.Add(p.Channel);
 
-            var frame = p.Frame;
+            // A native can collect while a quantum is still executing: the
+            // process's saved Frame then stops short of the current chain.
+            DisFrame? frame = ReferenceEquals(p, _current) && _frame is not null ? _frame : p.Frame;
             var seen = new HashSet<int>();
             while (frame is not null && seen.Add(frame.Handle))
             {
@@ -599,7 +631,8 @@ public sealed class DisVm
                     long rawVal = Layout.WordBytes == 4
                         ? Layout.ReadWord(frame.Data, slot * 4)
                         : Layout.ReadBig(frame.Data, slot * 8);
-                    if (rawVal >= 0x20000000 && rawVal <= int.MaxValue && _frames.ContainsKey((int)rawVal))
+                    if (rawVal >= FirstFrameHandle && rawVal <= int.MaxValue &&
+                        _frames.ContainsKey((int)rawVal))
                         liveFrames.Add((int)rawVal);
                 }
                 raw.Add((frame.Data, frame.Type));
@@ -614,16 +647,49 @@ public sealed class DisVm
             if (mpType is not null && p.Mp.Length > 0)
                 raw.Add((p.Mp, mpType));
         }
-        Heap.CollectWithRawRoots(roots, raw);
-        if (_frames.Count > liveFrames.Count)
-        {
-            var dead = new List<int>(_frames.Count - liveFrames.Count);
-            foreach (int fh in _frames.Keys)
-                if (!liveFrames.Contains(fh)) dead.Add(fh);
-            foreach (int fh in dead)
-                _frames.Remove(fh);
-        }
+        // A native can collect from inside a Dis callee whose module data is
+        // the current MP, not the process's saved one.
+        if (_mp.Length > 0 && _module?.GetType(0) is { } currentMpType)
+            raw.Add((_mp, currentMpType));
+        return (liveFrames, roots, raw);
     }
+
+    /// <summary>
+    /// Reclaims every address entry whose value occurs in no live word. The scan
+    /// is conservative (a plain int that equals a token retains it), so it can
+    /// only over-retain, never reclaim a value a live instruction can read.
+    /// </summary>
+    private void SweepAddresses(HashSet<int> liveFrames)
+    {
+        if (_addresses.Count == 0) return;
+        var live = new HashSet<int>();
+        foreach (int handle in liveFrames)
+        {
+            if (!_frames.TryGetValue(handle, out var frame)) continue;
+            GatherTokenWords(frame.Data, 0, frame.Data.Length, live);
+            if (frame.SavedMp is { Length: > 0 } saved)
+                GatherTokenWords(saved, 0, saved.Length, live);
+        }
+        foreach (var p in _processes)
+        {
+            if (p.State == ProcessState.Done) continue;
+            GatherTokenWords(p.Mp, 0, p.Mp.Length, live);
+            if (p.PendingValue is { } pending)
+                GatherTokenWords(pending, 0, pending.Length, live);
+            if (p.RecvBuffer is { } recv)
+                GatherTokenWords(recv, 0, recv.Length, live);
+        }
+        // The executing module data may differ from every process's saved MP
+        // when a native collects inside a Dis callee.
+        if (_mp.Length > 0)
+            GatherTokenWords(_mp, 0, _mp.Length, live);
+        Heap.GatherTokenWords(live);
+        _addresses.Sweep(live);
+    }
+
+    /// <summary>Adds every word of a Dis buffer that falls in the token range.</summary>
+    private void GatherTokenWords(byte[] data, int offset, int length, HashSet<int> live)
+        => AddressTable.GatherWords(data, offset, length, Layout.WordBytes, live);
 
     /// <summary>
     /// Park the current Prog on an asynchronous host operation (9P Tread).
@@ -1529,6 +1595,10 @@ public sealed class DisVm
             throw new DisRaiseException("dereference of nil");
         if (TryDecodeAddress(handle, out var encoded))
             return new Addr(encoded.Buffer!, encoded.Offset + displacement);
+        // A value in the token range that no entry owns is a stale address, not
+        // a heap handle that happens to be large (docs/ADDRESSES.md A4).
+        if (handle >= AddressTable.Start && handle < AddressTable.Limit)
+            throw new DisRuntimeException($"stale address token {handle}");
         if (_frames.TryGetValue(handle, out var frame))
             return new Addr(frame.Data, displacement);
         if (Heap.Resolve(handle) is DisOpaque opaque && opaque.Data.Length > 0)

@@ -2,8 +2,9 @@
 
 Status: rules and limits of the word values `LEA`/`INDX` write, and of their
 reclamation. Implemented in `DisVM/AddressTable.cs`; tests in
-`DisVM.Tests/AddressTokenTests.cs` and `DisVM.Tests/AddressTokenPropertyTests.cs`.
-The heap and frame model this sits in is FORMAT.md §6 and §7.
+`DisVM.Tests/AddressTableTests.cs`, `DisVM.Tests/AddressTokenTests.cs` and
+`DisVM.Tests/AddressTokenPropertyTests.cs`. The heap and frame model this sits
+in is FORMAT.md §6 and §7.
 
 The C interpreter puts a raw pointer in the word slot that holds a `ref`/`ptr`.
 This VM cannot expose a CLR reference to Dis code, so `ILEA` and the `IIND*`
@@ -47,11 +48,9 @@ place a Dis instruction or native can write a word is scanned.
 An entry whose token does not occur in that set is removed and its value goes on
 the free list. The sweep runs at every `DisVm.CollectGarbage()`, and between
 quanta when the table reaches its high-water mark, so a program that only
-indexes (and never allocates) does not grow the table without bound.
-
-The reclaimable set is deliberately a superset when a sweep runs outside a full
-collection: dead heap objects and frames not yet removed are scanned too. That
-can delay a reclaim by one collection; it can never reclaim a live token.
+indexes (and never allocates) does not grow the table without bound. It runs
+after the heap's mark/sweep and after dead frames are removed, so it sees
+exactly the storage of that collection.
 
 ## A3. A stale address never resolves to another object
 
@@ -79,9 +78,11 @@ Normal Dis code cannot use a reclaimed token (A3). A value in the token range
 that no entry currently owns raises the defined runtime fault
 `stale address token` (`DisRuntimeException`) in `AIND`, and no store happens;
 the native return-slot path reports `native call has no valid return address`.
-That covers a token kept outside Dis memory (a host bug) and a token from an
-earlier run. It is a last-resort safety check, not a normal way for a program to
-end.
+That covers a value kept outside Dis memory (a host bug) and one whose entry
+the sweep reclaimed. A token is run-scoped: a host must not carry one across a
+`Run`, because the next run resets the table and may issue the same value for
+its own storage. These faults are last-resort safety checks, not a normal way
+for a program to end.
 
 ## A5. No counter overflow
 
@@ -110,6 +111,9 @@ end.
   (the store goes to the orphan).
 * `Overflow`: a table with a two-value range faults on the third live address;
   every token it did issue is in range and below the frame-handle range.
+* `Table units`: the range constants, free-list reissue, reset, a narrowed
+  range, and the word scan's offset/length window (including a `big` whose low
+  word matches, which is retained conservatively).
 * Properties: random allocate/drop/sweep/resolve sequences keep one entry per
   live token and never resolve a swept token to a reused buffer; random
   `INDX`/store/collect programs match an array model.

@@ -289,7 +289,8 @@ queue.
   `RET` restoring the caller's MP/module.
 * `LEA`/`INDX` store addresses in word slots. The C VM stores raw pointers; the
   managed VM stores tagged address tokens because slots otherwise hold heap
-  handles. `AIND` decodes both handles and address tokens.
+  handles. `AIND` decodes both handles and address tokens; docs/ADDRESSES.md
+  states when a token is reclaimed and kept from aliasing.
 
 The v1 native Sys subset is `DisVM.SysNative`:
 

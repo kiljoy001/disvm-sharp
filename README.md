@@ -123,6 +123,8 @@ of purgatorio's 32- and 64-bit `dis` trees and writes what runs and what faults 
   and GC, scheduler and channels, the native module ABI, and the Draw, Tk, Blazor and 9P
   layers. Its status tables were written slice by slice; where they and the code disagree,
   the code and its tests are right.
+* [docs/ADDRESSES.md](docs/ADDRESSES.md): what `LEA`/`INDX` write into a word slot, when the
+  address table reclaims an entry, the stale-address (orphan) rule, and the range limits.
 * `DisVM.Tests/`: loader tests over real 32- and 64-bit `.dis` fixtures, interpreter tests with
   an in-test assembler, scheduler, heap, Sys, 9P mount and Draw tests, and the sweep.
 

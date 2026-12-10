@@ -262,6 +262,53 @@ public sealed class DisHeap
         }
     }
 
+    /// <summary>
+    /// Adds every word of every allocated object's Dis storage that falls in the
+    /// address-token range. Called after marking, so only live objects remain;
+    /// the scan is conservative and can only over-retain a token
+    /// (docs/ADDRESSES.md A2).
+    /// </summary>
+    internal void GatherTokenWords(HashSet<int> live)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        foreach (var obj in _slots)
+        {
+            switch (obj)
+            {
+                case DisArray a:
+                    // An element narrower than a word cannot hold a word store.
+                    if (a.ElementType.Size >= Layout.WordBytes)
+                        Gather(a.Data, a.Offset, a.Length * a.ElementType.Size, live);
+                    break;
+                case DisAdt a:
+                    Gather(a.Data, 0, a.Data.Length, live);
+                    break;
+                case DisList l when l.HeadData is { } head:
+                    Gather(head, 0, head.Length, live);
+                    break;
+                case DisOpaque o:
+                    Gather(o.Data, 0, o.Data.Length, live);
+                    break;
+                case DisFd fd:
+                    Gather(fd.Data, 0, fd.Data.Length, live);
+                    break;
+                case DisModuleRef { Instance: { Mp.Length: > 0 } inst }:
+                    Gather(inst.Mp, 0, inst.Mp.Length, live);
+                    break;
+                case DisChannel c when c.ElementSize >= Layout.WordBytes:
+                    foreach (var value in c.Buffer)
+                        Gather(value, 0, value.Length, live);
+                    foreach (var sender in c.SendQueue)
+                        if (sender.PendingValue is { } pending)
+                            Gather(pending, 0, pending.Length, live);
+                    break;
+            }
+        }
+    }
+
+    private void Gather(byte[] data, int offset, int length, HashSet<int> live)
+        => AddressTable.GatherWords(data, offset, length, Layout.WordBytes, live);
+
     // --- typed accessors used by tests and the interpreter slice ----------
 
     public DisHeapObject? GetPointer(DisAdt adt, int byteOffset)
