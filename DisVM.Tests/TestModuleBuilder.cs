@@ -208,6 +208,10 @@ public sealed class TestModuleBuilder
     public void Spawn(int frameSlotOffset, int target)
         => Emit(Opcode.ISPAWN, Add(AXNON, AFP, AIMM), frameSlotOffset, target);
 
+    /// <summary>IMSPAWN: spawn a linked module function advertised by the module ref.</summary>
+    public void Imspawn(int moduleSlotOffset, int linkIndex)
+        => Emit(Opcode.IMSPAWN, Add(AXIMM, AFP, 3 /*AXXX*/), linkIndex, moduleSlotOffset);
+
     public void Newcw(int capacity, int dstOffset)
         => Emit(Opcode.INEWCW, Add(AXIMM, 3 /*AXXX*/, AFP), capacity, dstOffset);
 
@@ -225,6 +229,10 @@ public sealed class TestModuleBuilder
 
     public void Send(int valueOffset, int channelOffset)
         => Emit(Opcode.ISEND, Add(AXNON, AFP, AFP), valueOffset, channelOffset);
+
+    /// <summary>ISEND with the value in module data (AMP source).</summary>
+    public void SendMp(int mpValueOffset, int channelOffset)
+        => Emit(Opcode.ISEND, Add(AXNON, AMP, AFP), mpValueOffset, channelOffset);
 
     public void Recv(int channelOffset, int valueOffset)
         => Emit(Opcode.IRECV, Add(AXNON, AFP, AFP), channelOffset, valueOffset);

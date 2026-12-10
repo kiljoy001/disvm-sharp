@@ -296,11 +296,10 @@ public sealed class DisHeap
                     Gather(inst.Mp, 0, inst.Mp.Length, live);
                     break;
                 case DisChannel c when c.ElementSize >= Layout.WordBytes:
+                    // Buffered values are scanned here. A blocked sender's value
+                    // is the process's PendingValue, scanned by SweepAddresses.
                     foreach (var value in c.Buffer)
                         Gather(value, 0, value.Length, live);
-                    foreach (var sender in c.SendQueue)
-                        if (sender.PendingValue is { } pending)
-                            Gather(pending, 0, pending.Length, live);
                     break;
             }
         }

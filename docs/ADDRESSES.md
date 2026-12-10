@@ -37,7 +37,8 @@ collection the VM scans **every word**, not only descriptor pointer slots, of:
   buffer;
 * every live heap object's Dis storage: arrays at their own extent (root or
   slice), ADTs, list head bytes, opaque and fd field storage, module-instance
-  data, channel buffers and blocked senders' pending values.
+  data and channel buffers. A blocked sender's value is the process's
+  `PendingValue`, scanned from the process roots above, not from the channel.
 
 The scan is conservative: any word whose value equals a token keeps that entry
 alive, including a plain `int`, a `big`'s low word or a real's bytes that happen

@@ -58,14 +58,9 @@ public class HeapTokenScanTests
         channel.Buffer.Add(buffered);
         expected.Add(token + 6);
 
-        var blocked = new DisProcess(0, module, Array.Empty<byte>(),
-            new DisFrame(0x20000000, module.GetType(0)!, new byte[module.GetType(0)!.Size], module), 0)
-        {
-            PendingValue = new byte[w],
-        };
-        heap.Layout.WriteWord(blocked.PendingValue, 0, token + 7);
-        channel.SendQueue.Enqueue(blocked);
-        expected.Add(token + 7);
+        // A blocked sender's value is the process's PendingValue, not the
+        // channel's SendQueue, and SweepAddresses owns that root
+        // (AddressRootTests.A_blocked_senders_pending_value_keeps_its_token_alive).
 
         var live = new HashSet<int>();
         heap.GatherTokenWords(live);
