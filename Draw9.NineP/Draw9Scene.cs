@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace Draw9.NineP;
@@ -15,6 +16,11 @@ public sealed class Draw9Scene
     public int MapH { get; private set; }
     public string[] MapRows { get; private set; } = [];
     private int _mapRow;
+    public string DropKind { get; private set; } = "";
+    public string[] DropRows { get; private set; } = [];
+    private int _dropRow;
+    private readonly List<(int X, int Z)> _leaks = new();
+    public IReadOnlyList<(int X, int Z)> Leaks => _leaks;
     public float X { get; private set; }
     public float Y { get; private set; } = 1.6f;
     public float Z { get; private set; } = 1.5f;
@@ -46,6 +52,48 @@ public sealed class Draw9Scene
                     string k = p[1].ToLowerInvariant();
                     changed |= k != Kind;
                     Kind = k;
+                    // A scene write starts with its kind line, so
+                    // per-write drift state resets here.
+                    _leaks.Clear();
+                    break;
+                }
+
+                case "leak" when p.Length >= 3:
+                {
+                    if (int.TryParse(p[1], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int lx) &&
+                        int.TryParse(p[2], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int lz))
+                    {
+                        _leaks.Add((lx, lz));
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "dmap" when p.Length >= 3:
+                {
+                    if (int.TryParse(p[1], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int dw) &&
+                        int.TryParse(p[2], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int dh) &&
+                        dw > 0 && dh > 0 && dw <= 96 && dh <= 96)
+                    {
+                        DropKind = p.Length >= 4 ? p[3].ToLowerInvariant() : "";
+                        DropRows = new string[dh];
+                        _dropRow = 0;
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "drow" when p.Length >= 2:
+                {
+                    if (_dropRow < DropRows.Length)
+                    {
+                        DropRows[_dropRow++] = p[1];
+                        changed = true;
+                    }
                     break;
                 }
 
