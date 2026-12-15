@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>DisVM.Blazor</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.1.4</Version>
     <Authors>Scott J. Guyton</Authors>
     <Description>Blazor canvas display host for the DisVM Draw surface.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -22,7 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

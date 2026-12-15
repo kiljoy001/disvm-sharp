@@ -14,7 +14,7 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>DisVM.Gui</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.1.4</Version>
     <Authors>Scott J. Guyton</Authors>
     <Description>Avalonia desktop host and native Draw/Tk subset for DisVM.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

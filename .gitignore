@@ -14,3 +14,5 @@ TestResults/
 # Tooling scratch
 .scratch/
 BenchmarkDotNet.Artifacts/
+
+.artifacts/
