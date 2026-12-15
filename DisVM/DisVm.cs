@@ -611,6 +611,16 @@ public sealed class DisVm
             if (mpType is not null && p.Mp.Length > 0)
                 raw.Add((p.Mp, mpType));
         }
+        // Frames kept alive only by a handle in another frame's slot
+        // (FRAME done, args written, CALL not yet executed) are in
+        // liveFrames so the registry retains them; they must also be
+        // marking roots, or objects referenced only from their
+        // argument slots are swept under a live frame.  That was
+        // "CONSP stale pointer" in History's list appends: the arg
+        // adt sat in a prepared callee frame across a collection.
+        foreach (int fh in liveFrames)
+            if (_frames.TryGetValue(fh, out var lf))
+                raw.Add((lf.Data, lf.Type));
         Heap.CollectWithRawRoots(roots, raw);
         if (_frames.Count > liveFrames.Count)
         {
