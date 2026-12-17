@@ -427,3 +427,82 @@ public sealed class DisVmPollAltAndFinalGapTests
         Assert.Equal(0L, lvm.Layout.ReadBig(lr.EntryFrame.Data, L(4)));
     }
 }
+
+public sealed class DisVmFinalCoverageTests
+{
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Defs_out_of_range_and_ensure_zero_size_boundaries(WordSize ws)
+    {
+        int w = (int)ws / 8;
+        var b = new TestModuleBuilder(ws);
+        b.AddType(w, 0x80);
+        b.AddDefS("x", 100);
+        var m = DisModule.Load(b.Build(0, -1, w), ws);
+        var ex = Assert.Throws<DisFormatException>(() => new DisVm(ws).CreateModuleData(m));
+        Assert.Equal("module data initialiser out of range", ex.Message);
+
+        var ensure = typeof(DisVm).GetMethod("Ensure", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var (off, size) in new[] { (-1, 4), (0, -1), (1, 8) })
+        {
+            var tie = Assert.Throws<TargetInvocationException>(() =>
+                ensure.Invoke(null, [new byte[8], off, size]));
+            var fex = Assert.IsType<DisFormatException>(tie.InnerException);
+            Assert.Equal("module data initialiser out of range", fex.Message);
+        }
+        ensure.Invoke(null, [new byte[8], 0, 0]);
+        ensure.Invoke(null, [new byte[8], 8, 0]);
+        ensure.Invoke(null, [new byte[8], 0, 8]);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void Mcall_unloaded_module_and_negative_link_errors(WordSize ws)
+    {
+        int w = (int)ws / 8;
+        var ub = new TestModuleBuilder(ws);
+        ub.AddType(w, 0x80);
+        ub.AddDefS("Target", 0);
+        int uf = ub.AddFrameType(6);
+        int U(int i) => ub.LocalOffset(i);
+        ub.Frame(uf, U(1));
+        ub.Emit(Opcode.ISELF, (3 << 3) | VmOp.AFP, U(0));
+        ub.Emit(Opcode.IMCALL, VmOp.Add(VmOp.AXIMM, VmOp.AFP, VmOp.AFP), 0, U(1), U(0));
+        ub.Ret();
+        var uex = Assert.Throws<DisRuntimeException>(() =>
+            new DisVm(ws).Run(DisModule.Load(ub.Build(0, uf, w), ws), 100000, []));
+        Assert.Equal("MCALL bad link index", uex.Message);
+
+        var tb = new TestModuleBuilder(ws);
+        tb.AddType(w, 0x80);
+        int tf = tb.AddFrameType(2);
+        tb.Ret();
+        tb.AddExternalLink(0, tf, 0, "run");
+        var target = DisModule.Load(tb.Build(0, tf, w), ws);
+
+        var cb = new TestModuleBuilder(ws);
+        cb.AddType(w, 0x80);
+        cb.AddDefS("Target", 0);
+        int cf = cb.AddFrameType(6);
+        cb.AddLinkage("run");
+        int C(int i) => cb.LocalOffset(i);
+        cb.Iload(0, 0, C(0));
+        cb.Frame(cf, C(1));
+        cb.Emit(Opcode.IMCALL, VmOp.Add(VmOp.AXIMM, VmOp.AFP, VmOp.AFP), -1, C(1), C(0));
+        cb.Ret();
+        var vm = new DisVm(ws);
+        vm.RegisterModule("Target", target);
+        var bex = Assert.Throws<DisRuntimeException>(() =>
+            vm.Run(DisModule.Load(cb.Build(0, cf, w), ws), 100000, []));
+        Assert.Equal("MCALL bad link index", bex.Message);
+    }
+
+    [Fact]
+    public void Shift_word_logical_difference_at_33_bits()
+    {
+        var sw = typeof(DisVm).GetMethod("ShiftWord", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Equal(-1, (int)sw.Invoke(null, [-8L, -33])!);
+    }
+}

@@ -329,7 +329,7 @@ public sealed class DisVm
             }
 
             DisFrame? caller = null;
-            // Stryker disable once Logical, Statement : missing caller falls through to a null frame and exits the loop
+            // Stryker disable once Logical, Statement, Unary : missing caller falls through to a null frame and exits the loop; -1 and +1 both miss the frame dictionary
             if (frame.SavedFp == -1 || !_frames.TryGetValue(frame.SavedFp, out caller))
                 // Stryker disable once Statement : caller is null when the condition holds, so falling through exits the loop
                 break;
@@ -374,7 +374,7 @@ public sealed class DisVm
         var tasks = new List<Task>(pending) { kill };
         if (delay is not null) tasks.Add(delay);
         var winner = await Task.WhenAny(tasks);
-        if (delay is not null && ReferenceEquals(winner, delay))
+        if (ReferenceEquals(winner, delay))
             AdvanceClock();
         else if (_pendingIo.Remove(winner, out var action))
             action();
@@ -394,7 +394,7 @@ public sealed class DisVm
         var tasks = new List<Task>(pending) { kill };
         if (delay is not null) tasks.Add(delay);
         var winner = Task.WhenAny(tasks).GetAwaiter().GetResult();
-        if (delay is not null && ReferenceEquals(winner, delay))
+        if (ReferenceEquals(winner, delay))
             AdvanceClock();
         else if (_pendingIo.Remove(winner, out var action))
             action();
@@ -1493,6 +1493,7 @@ public sealed class DisVm
 
     private Addr Source(DisInstruction i)
     {
+        // Stryker disable once Bitwise : i.Add is a byte, so >> is already a logical shift
         int mode = (i.Add >> 3) & 7;
         return mode switch
         {
@@ -2498,7 +2499,7 @@ public sealed class DisVm
             case Opcode.IRET:
             {
                 var f = _frame!;
-                if (f.SavedFp < 0)
+                if (f.SavedFp == -1)
                 {
                     // Only the initial process ends the VM; a spawned process
                     // simply terminates (xec.c:696-725 leaves the scheduler to
