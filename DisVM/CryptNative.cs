@@ -53,12 +53,13 @@ public static class CryptNative
         {
             byte[] data = ArgBytes(vm, f, 0);
             int n = vm.ReadArgWord(f, 1);
+            // Stryker disable once Equality : slicing at n == Length keeps the same bytes
             if (n < data.Length)
                 data = data[..Math.Max(n, 0)];
 
             var state = vm.ReadArgRef(f, 3) is DisOpaque { Value: DigestState prior }
                 ? prior
-                : new DigestState(algorithm, null);
+                : new DigestState(algorithm, []);
 
             state = state with { Buffer = [.. state.Buffer, .. data] };
             int digestHandle = vm.ReadArgRef(f, 2) is DisArray digestArray ? digestArray.Handle : -1;
@@ -78,6 +79,7 @@ public static class CryptNative
     {
         byte[] data = ArgBytes(vm, f, 0);
         int n = vm.ReadArgWord(f, 1);
+        // Stryker disable once Equality : slicing at n == Length keeps the same bytes
         if (n < data.Length)
             data = data[..Math.Max(n, 0)];
         byte[] key = ArgBytes(vm, f, 2);
@@ -197,7 +199,7 @@ public static class CryptNative
     private static byte[] ArgBytes(DisVm vm, DisFrame f, int index)
         => vm.ReadArgRef(f, index) is DisArray a ? a.Data.AsSpan(a.Offset, a.Length).ToArray() : [];
 
-    private sealed record DigestState(string Algorithm, byte[]? Key)
+    private sealed record DigestState(string Algorithm, byte[] Key)
     {
         public bool Hmac { get; init; }
 
@@ -206,7 +208,7 @@ public static class CryptNative
         public byte[] Compute()
         {
             byte[] digest = Hmac
-                ? HMAC(Algorithm, Key ?? [], Buffer)
+                ? HMAC(Algorithm, Key, Buffer)
                 : HASH(Algorithm, Buffer);
             return digest;
         }
@@ -308,6 +310,7 @@ public static class CryptNative
         block[n] = 0x80;
         ulong bits = (ulong)n * 8;
         for (int i = 0; i < 8; i++)
+            // Stryker disable once Bitwise : bits is ulong, so >> is already a logical shift
             block[padded - 8 + i] = (byte)(bits >> (8 * i));
 
         uint[] x = new uint[16];
@@ -356,5 +359,6 @@ public static class CryptNative
         return result;
     }
 
+    // Stryker disable once Bitwise : value is uint, so >> is already a logical shift
     private static uint Rotate(uint value, int count) => (value << count) | (value >> (32 - count));
 }

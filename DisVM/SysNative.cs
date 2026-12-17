@@ -144,7 +144,6 @@ public static class SysNative
         private readonly TextWriter _out;
         private readonly string _root;
         private readonly Stream _stdin;
-        private readonly Dictionary<int, DisFd> _fds = new();
         private readonly List<(string From, string To, int Flags)> _binds = [];
         private int _nextFd = 3;
 
@@ -161,7 +160,7 @@ public static class SysNative
             {
                 if (bind.To == "/" || path == bind.To || path.StartsWith(bind.To + "/", StringComparison.Ordinal))
                 {
-                    string rest = path.Length == bind.To.Length ? "" : path[bind.To.Length..];
+                    string rest = path[bind.To.Length..];
                     return bind.From.TrimEnd('/') + rest;
                 }
             }
@@ -189,7 +188,6 @@ public static class SysNative
                 2 => vm.Heap.NewFd(2, false, true, writer: _out),
                 _ => vm.Heap.NewFd(n, true, true),
             };
-            _fds[n] = fd;
             vm.SetReturnHandle(frame, fd.Handle);
         }
 
@@ -274,7 +272,6 @@ public static class SysNative
                     }
 
                     var dirFd = vm.Heap.NewFd(_nextFd++, true, false, directory: new DirectoryInfo(host));
-                    _fds[dirFd.Fd] = dirFd;
                     vm.SetReturnHandle(frame, dirFd.Handle);
                     vm.LastError = "";
                     return;
@@ -289,7 +286,6 @@ public static class SysNative
                 var fs = new FileStream(host, FileMode.Open, access, FileShare.ReadWrite);
                 if ((mode & OTRUNC) != 0 && fs.CanWrite) fs.SetLength(0);
                 var fd = vm.Heap.NewFd(_nextFd++, fs.CanRead, fs.CanWrite, stream: fs, hostPath: host);
-                _fds[fd.Fd] = fd;
                 vm.SetReturnHandle(frame, fd.Handle);
                 vm.LastError = "";
             }
@@ -327,7 +323,6 @@ public static class SysNative
                 var host = HostPath(path);
                 var fs = new FileStream(host, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite);
                 var fd = vm.Heap.NewFd(_nextFd++, true, true, stream: fs, hostPath: host);
-                _fds[fd.Fd] = fd;
                 vm.SetReturnHandle(frame, fd.Handle);
                 vm.LastError = "";
             }
@@ -347,17 +342,24 @@ public static class SysNative
             }
             if (vm.ReadArgRef(frame, 1) is not DisArray a)
                 throw new DisRuntimeException("Sys->read: bad buffer");
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
             if (fd.P9 is { } p9)
             {
                 var task = p9.ReadAsync(n);
                 vm.BlockCurrentOn(task, () =>
                 {
-                    var data = task.GetAwaiter().GetResult();
-                    int got = Math.Min(data.Length, a.Length);
-                    Array.Copy(data, 0, a.Data, a.Offset, got);
-                    vm.SetReturnWord(frame, got);
+                    try
+                    {
+                        var data = task.GetAwaiter().GetResult();
+                        int got = Math.Min(data.Length, a.Length);
+                        Array.Copy(data, 0, a.Data, a.Offset, got);
+                        vm.SetReturnWord(frame, got);
+                    }
+                    catch (Exception e)
+                    {
+                        vm.LastError = e.Message;
+                        vm.SetReturnWord(frame, -1);
+                    }
                 });
                 return;
             }
@@ -376,8 +378,7 @@ public static class SysNative
                 throw new DisRuntimeException("Sys->write: bad fd");
             if (vm.ReadArgRef(frame, 1) is not DisArray a)
                 throw new DisRuntimeException("Sys->write: bad buffer");
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
             if (fd.P9 is { } p9)
             {
                 var chunk = new byte[n];
@@ -409,13 +410,15 @@ public static class SysNative
                 vm.SetReturnBig(frame, -1);
                 return;
             }
-            long offset = vm.ReadArgBig(frame, 1);
+            int w = vm.Layout.WordBytes;
+            int bigSlot = w == 4 ? 2 : 1;
+            long offset = vm.ReadArgBig(frame, bigSlot);
             if (fd.P9 is { } p9) { p9.Offset = (ulong)Math.Max(0, offset); vm.SetReturnBig(frame, offset); return; }
-            if (fd.Stream is null) { vm.SetReturnBig(frame, -1); return; }
-            int whence = vm.ReadArgWord(frame, 2);
-            if (fd.Stream.CanSeek)
-                fd.Stream.Seek(offset, (SeekOrigin)whence);
-            vm.SetReturnBig(frame, fd.Stream.CanSeek ? fd.Stream.Position : -1);
+            int whence = vm.ReadArgWord(frame, bigSlot + 8 / w);
+            var stream = fd.Stream!;
+            if (stream.CanSeek)
+                stream.Seek(offset, (SeekOrigin)whence);
+            vm.SetReturnBig(frame, stream.CanSeek ? stream.Position : -1);
         }
 
         public void Close(DisVm vm, DisFrame frame)
@@ -429,11 +432,9 @@ public static class SysNative
             {
                 var task = p9.CloseAsync();
                 vm.BlockCurrentOn(task, () => vm.SetReturnWord(frame, 0));
-                _fds.Remove(fd.Fd);
                 return;
             }
             fd.Stream?.Dispose();
-            _fds.Remove(fd.Fd);
             vm.SetReturnWord(frame, 0);
         }
 
@@ -702,7 +703,7 @@ public static class SysNative
             int w = vm.Layout.WordBytes;
             if (w == 8)
             {
-                vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(d.Name).Handle);
+                vm.Layout.WriteHandle(buffer, at, vm.Heap.NewString(d.Name).Handle);
                 vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(d.Uid).Handle);
                 vm.Layout.WriteHandle(buffer, at + 16, vm.Heap.NewString(d.Gid).Handle);
                 vm.Layout.WriteHandle(buffer, at + 24, vm.Heap.NewString(d.Muid).Handle);
@@ -718,7 +719,7 @@ public static class SysNative
                 return;
             }
 
-            vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(d.Name).Handle);
+            vm.Layout.WriteHandle(buffer, at, vm.Heap.NewString(d.Name).Handle);
             vm.Layout.WriteHandle(buffer, at + 4, vm.Heap.NewString(d.Uid).Handle);
             vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(d.Gid).Handle);
             vm.Layout.WriteHandle(buffer, at + 12, vm.Heap.NewString(d.Muid).Handle);
@@ -767,8 +768,7 @@ public static class SysNative
         public static void UtfBytes(DisVm vm, DisFrame frame)
         {
             if (vm.ReadArgRef(frame, 0) is not DisArray a) { vm.SetReturnWord(frame, -1); return; }
-            int n = vm.ReadArgWord(frame, 1);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 1), a.Length);
             int i = 0;
             while (i < n)
             {
@@ -786,8 +786,8 @@ public static class SysNative
                 vm.ReadArgRef(frame, 1) is not DisArray a)
             { vm.SetReturnWord(frame, -1); return; }
             int n = vm.ReadArgWord(frame, 2);
-            long off = vm.ReadArgBig(frame, 3);
-            if (n < 0 || n > a.Length) n = a.Length;
+            long off = vm.ReadArgBig(frame, vm.Layout.WordBytes == 4 ? 4 : 3);
+            n = ClampBytes(n, a.Length);
             long save = fd.Stream.CanSeek ? fd.Stream.Position : 0;
             if (fd.Stream.CanSeek) fd.Stream.Position = off;
             int got = fd.Stream.Read(a.Data, a.Offset, n);
@@ -810,9 +810,8 @@ public static class SysNative
                 return;
             }
 
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
-            long off = vm.ReadArgBig(frame, 3);
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
+            long off = vm.ReadArgBig(frame, vm.Layout.WordBytes == 4 ? 4 : 3);
             var chunk = new byte[n];
             Array.Copy(a.Data, a.Offset, chunk, 0, n);
             if (fd.P9 is { } p9)
@@ -849,8 +848,7 @@ public static class SysNative
                 return;
             }
 
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
             if (fd.P9 is { } p9)
             {
                 var task = ReadnAsync(p9, a.Data, a.Offset, n);
@@ -869,7 +867,7 @@ public static class SysNative
             }
 
             int total = 0;
-            while (total < n)
+            while (total != n)
             {
                 int got = fd.Stream.Read(a.Data, a.Offset + total, n - total);
                 if (got <= 0) break;
@@ -879,10 +877,16 @@ public static class SysNative
             vm.SetReturnWord(frame, total);
         }
 
+        private static int ClampBytes(int n, int length)
+        {
+            if (n < 0) return length;
+            return Math.Min(n, length);
+        }
+
         private static async Task<int> ReadnAsync(P9File file, byte[] buffer, int offset, int count)
         {
             int total = 0;
-            while (total < count)
+            while (total != count)
             {
                 byte[] data = await file.ReadAsync(count - total);
                 if (data.Length == 0) break;
@@ -901,13 +905,11 @@ public static class SysNative
                 return;
             }
 
-            var pipe = new Pipe(new PipeOptions(useSynchronizationContext: false));
+            var pipe = new Pipe();
             Stream read = pipe.Reader.AsStream();
             Stream write = pipe.Writer.AsStream();
             DisFd reader = vm.Heap.NewFd(_nextFd++, true, false, stream: read);
             DisFd writer = vm.Heap.NewFd(_nextFd++, false, true, stream: write);
-            _fds[reader.Fd] = reader;
-            _fds[writer.Fd] = writer;
             vm.Layout.WriteHandle(fds.Data, fds.Offset, reader.Handle);
             vm.Layout.WriteHandle(fds.Data, fds.Offset + vm.Layout.WordBytes, writer.Handle);
             vm.SetReturnWord(frame, 0);
@@ -934,17 +936,17 @@ public static class SysNative
 
             int rune = 0xFFFD, width = 0, status = 0;
             int need = (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
-            if (need > 0 && i + need <= a.Length)
+            if (i + need <= a.Length)
             {
+                // Stryker disable once Bitwise : both operands are non-negative, so >> is a logical shift
                 rune = b & (0xff >> (need + 1));
-                bool valid = true;
                 for (int k = 1; k < need; k++)
                 {
                     byte c = a.Data[a.Offset + i + k];
-                    if ((c & 0xc0) != 0x80) { valid = false; break; }
+                    if ((c & 0xc0) != 0x80) break;
                     rune = (rune << 6) | (c & 0x3f);
                 }
-                if (valid && rune >= (need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000) && rune <= 0x10FFFF)
+                if (rune >= (need == 2 ? 0x80 : need == 3 ? 0x800 : 0x10000) && rune <= 0x10FFFF)
                 {
                     width = need;
                     status = 1;
@@ -955,10 +957,6 @@ public static class SysNative
                     width = 1;
                     status = 0;
                 }
-            }
-            else if (need == 0)
-            {
-                width = 1;
             }
 
             vm.Layout.WriteWord(buffer, offset, rune);
@@ -994,16 +992,16 @@ public static class SysNative
             switch (need)
             {
                 case 2:
-                    a.Data[a.Offset + i] = (byte)(0xc0 | (ch >> 6));
+                    a.Data[a.Offset + i] = (byte)(0xc0 | (ch / 64));
                     break;
                 case 3:
-                    a.Data[a.Offset + i] = (byte)(0xe0 | (ch >> 12));
-                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch >> 6) & 0x3f));
+                    a.Data[a.Offset + i] = (byte)(0xe0 | (ch / 4096));
+                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch / 64) & 0x3f));
                     break;
                 default:
-                    a.Data[a.Offset + i] = (byte)(0xf0 | (ch >> 18));
-                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch >> 12) & 0x3f));
-                    a.Data[a.Offset + i + 2] = (byte)(0x80 | ((ch >> 6) & 0x3f));
+                    a.Data[a.Offset + i] = (byte)(0xf0 | (ch / 262144));
+                    a.Data[a.Offset + i + 1] = (byte)(0x80 | ((ch / 4096) & 0x3f));
+                    a.Data[a.Offset + i + 2] = (byte)(0x80 | ((ch / 64) & 0x3f));
                     break;
             }
             a.Data[a.Offset + i + need - 1] = (byte)(0x80 | (ch & 0x3f));

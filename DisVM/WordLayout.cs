@@ -35,8 +35,10 @@ public sealed class WordLayout
     {
         ArgumentNullException.ThrowIfNull(type);
         if (slotIndex < 0) return false;
+        // Stryker disable once Bitwise : slotIndex is non-negative here, so >> is a logical shift
         int mapByte = slotIndex >> 3;
         if (mapByte >= type.PointerMap.Length) return false;
+        // Stryker disable once Bitwise : 0x80 is non-negative, so >> and >>> agree for 0..7
         int bit = 0x80 >> (slotIndex & 7);
         return (type.PointerMap[mapByte] & bit) != 0;
     }

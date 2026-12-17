@@ -68,7 +68,7 @@ public static class IPintsNative
         ip.Export("IPint.shr", Shift, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Unwrap(vm, f, 0) >> vm.ReadArgWord(f, 1))));
         ip.Export("IPint.expmod", unchecked((int)0xe6105024), (vm, f) => vm.SetReturnHandle(f, Wrap(vm, BigInteger.ModPow(Unwrap(vm, f, 0), Unwrap(vm, f, 1), Unwrap(vm, f, 2)))));
         ip.Export("IPint.iptostr", ToStr, (vm, f) => vm.SetReturnHandle(f, vm.Heap.NewString(ToString(Unwrap(vm, f), vm.ReadArgWord(f, 1))).Handle));
-        ip.Export("IPint.strtoip", 0x12d7a943, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Parse(vm.ReadArgString(f, 0) ?? "0", vm.ReadArgWord(f, 1)))));
+        ip.Export("IPint.strtoip", 0x12d7a943, (vm, f) => vm.SetReturnHandle(f, Wrap(vm, Parse(vm.ReadArgString(f, 0), vm.ReadArgWord(f, 1)))));
         if (keyring)
             // 9front's Keyring_IPint_random uses maxbits and ignores minbits.
             ip.Export("IPint.random", 0x70bcd6f1, (vm, f) =>
@@ -84,13 +84,10 @@ public static class IPintsNative
         => vm.ReadArgRef(frame, arg) is DisOpaque { Value: BigInteger value } ? value : BigInteger.Zero;
 
     private static byte[] ToBytes(BigInteger value)
-    {
-        byte[] bytes = value.ToByteArray(isUnsigned: true, isBigEndian: true);
-        return bytes.Length == 0 ? [0] : bytes;
-    }
+        => value.ToByteArray(isUnsigned: true, isBigEndian: true);
 
     private static BigInteger FromBigEndian(byte[] bytes)
-        => bytes.Length == 0 ? BigInteger.Zero : new BigInteger(bytes, isUnsigned: true, isBigEndian: true);
+        => new BigInteger(bytes, isUnsigned: true, isBigEndian: true);
 
     private static byte[] ArrayOf(DisVm vm, DisFrame frame)
         => vm.ReadArgRef(frame, 0) is DisArray a ? a.Data.AsSpan(a.Offset, a.Length).ToArray() : [];
@@ -106,17 +103,46 @@ public static class IPintsNative
     private static string ToString(BigInteger value, int radix)
     {
         if (radix is < 2 or > 36) radix = 10;
-        return value.ToString(radix switch
+        if (radix == 10) return value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (value.IsZero) return "0";
+        // Stryker disable once Equality : zero already returned above
+        bool negative = value.Sign < 0;
+        if (negative) value = -value;
+        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        var chars = new List<char>();
+        while (!value.IsZero)
         {
-            2 => "b", 8 => "o", 10 => "d", 16 => "x", _ => "d",
-        });
+            value = BigInteger.DivRem(value, radix, out BigInteger rem);
+            chars.Add(digits[(int)rem]);
+        }
+        if (negative) chars.Add('-');
+        chars.Reverse();
+        return new string(chars.ToArray());
     }
 
-    private static BigInteger Parse(string text, int radix)
+    private static BigInteger Parse(string? text, int radix)
     {
+        if (text is null) return BigInteger.Zero;
         if (radix is < 2 or > 36) radix = 10;
-        return BigInteger.TryParse(text, System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out BigInteger value) ? value : BigInteger.Zero;
+        if (radix == 10)
+            return BigInteger.TryParse(text, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out BigInteger value) ? value : BigInteger.Zero;
+        bool negative = false;
+        int i = 0;
+        if (text.Length > 0 && (text[0] == '-' || text[0] == '+'))
+        {
+            negative = text[0] == '-';
+            i = 1;
+        }
+        BigInteger result = BigInteger.Zero;
+        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        for (; i < text.Length; i++)
+        {
+            int digit = digits.IndexOf(char.ToLowerInvariant(text[i]));
+            if (digit < 0 || digit >= radix) return BigInteger.Zero;
+            result = result * radix + digit;
+        }
+        return negative ? -result : result;
     }
 
     private static BigInteger ModInverse(BigInteger a, BigInteger m)
@@ -129,17 +155,20 @@ public static class IPintsNative
             (t, nextT) = (nextT, t - q * nextT);
             (r, nextR) = (nextR, r - q * nextR);
         }
-        if (r != BigInteger.One) throw new ArithmeticException("not invertible");
+        if (r != BigInteger.One) throw new ArithmeticException();
         return t.Sign < 0 ? t + m : t;
     }
 
     private static BigInteger Random(int bits)
     {
+        // Stryker disable once Equality : a zero-bit draw returns zero through the empty byte buffer too
         if (bits <= 0) return BigInteger.Zero;
         var bytes = new byte[(bits + 7) / 8];
         System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
         int excess = bytes.Length * 8 - bits;
-        bytes[0] &= (byte)(0xFF >> excess);
+        if (excess != 0)
+            // Stryker disable once Bitwise : both operands are non-negative, so >> is a logical shift
+            bytes[0] = (byte)(bytes[0] & (byte)(0xFF >> excess));
         return FromBigEndian(bytes);
     }
 }

@@ -110,7 +110,7 @@ public static class SysMemoryNative
         private static string Clean(string path)
         {
             var parts = new List<string>();
-            foreach (string part in (path ?? "").Replace('\\', '/').Split('/'))
+            foreach (string part in path.Replace('\\', '/').Split('/'))
             {
                 if (part.Length == 0 || part == ".") continue;
                 if (part == "..")
@@ -120,7 +120,7 @@ public static class SysMemoryNative
                 }
                 parts.Add(part);
             }
-            return "/" + string.Join('/', parts);
+            return string.Join('/', parts);
         }
 
         public void Fildes(DisVm vm, DisFrame frame)
@@ -215,8 +215,7 @@ public static class SysMemoryNative
                 vm.SetReturnWord(frame, -1);
                 return;
             }
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
             int got = ReadAt(h, a.Data, a.Offset, n, h.Pos, movePosition: true);
             vm.SetReturnWord(frame, got);
         }
@@ -227,8 +226,7 @@ public static class SysMemoryNative
                 throw new DisRuntimeException("Sys->write: bad fd");
             if (vm.ReadArgRef(frame, 1) is not DisArray a)
                 throw new DisRuntimeException("Sys->write: bad buffer");
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
             if (fd.Writer is not null)
             {
                 fd.Writer.Write(Encoding.UTF8.GetString(a.Data, a.Offset, n));
@@ -252,9 +250,9 @@ public static class SysMemoryNative
                 return;
             }
             int n = vm.ReadArgWord(frame, 2);
-            long off = vm.ReadArgBig(frame, 3);
-            if (n < 0 || n > a.Length) n = a.Length;
-            if (off < 0 || off > int.MaxValue)
+            long off = vm.ReadArgBig(frame, vm.Layout.WordBytes == 4 ? 4 : 3);
+            n = ClampBytes(n, a.Length);
+            if (off < 0 || off >= int.MaxValue)
             {
                 vm.SetReturnWord(frame, -1);
                 return;
@@ -271,13 +269,8 @@ public static class SysMemoryNative
                 return;
             }
             int n = vm.ReadArgWord(frame, 2);
-            long off = vm.ReadArgBig(frame, 3);
-            if (n < 0 || n > a.Length) n = a.Length;
-            if (off < 0 || off > int.MaxValue)
-            {
-                vm.SetReturnWord(frame, -1);
-                return;
-            }
+            long off = vm.ReadArgBig(frame, vm.Layout.WordBytes == 4 ? 4 : 3);
+            n = ClampBytes(n, a.Length);
             vm.SetReturnWord(frame, WriteAt(h, a.Data, a.Offset, off, n, movePosition: false));
         }
 
@@ -289,16 +282,8 @@ public static class SysMemoryNative
                 vm.SetReturnWord(frame, -1);
                 return;
             }
-            int n = vm.ReadArgWord(frame, 2);
-            if (n < 0 || n > a.Length) n = a.Length;
-            int total = 0;
-            while (total < n)
-            {
-                int got = ReadAt(h, a.Data, a.Offset + total, n - total, h.Pos, movePosition: true);
-                if (got <= 0) break;
-                total += got;
-            }
-            vm.SetReturnWord(frame, total);
+            int n = ClampBytes(vm.ReadArgWord(frame, 2), a.Length);
+            vm.SetReturnWord(frame, ReadAt(h, a.Data, a.Offset, n, h.Pos, movePosition: true));
         }
 
         public void Seek(DisVm vm, DisFrame frame)
@@ -308,8 +293,10 @@ public static class SysMemoryNative
                 vm.SetReturnBig(frame, -1);
                 return;
             }
-            long off = vm.ReadArgBig(frame, 1);
-            int whence = vm.ReadArgWord(frame, 2);
+            int w = vm.Layout.WordBytes;
+            int bigSlot = w == 4 ? 2 : 1;
+            long off = vm.ReadArgBig(frame, bigSlot);
+            int whence = vm.ReadArgWord(frame, bigSlot + 8 / w);
             long pos = whence switch
             {
                 1 => h.Pos + off,
@@ -360,7 +347,7 @@ public static class SysMemoryNative
             int w = vm.Layout.WordBytes;
             vm.Layout.WriteWord(buffer, offset, -1);
             MemNode? node = null;
-            string name = "";
+            string name = null!;
             if (vm.ReadArgRef(frame, 0) is DisFd fd)
             {
                 if (_fds.TryGetValue(fd.Fd, out var h))
@@ -438,9 +425,16 @@ public static class SysMemoryNative
             vm.RequestExit(status, why);
         }
 
+        private static int ClampBytes(int n, int length)
+        {
+            if (n < 0) return length;
+            return Math.Min(n, length);
+        }
+
         private static int ReadAt(MemHandle h, byte[] dest, int destOffset, int count, long pos,
             bool movePosition)
         {
+            // Stryker disable once Equality : pos == Length reads a zero-length remainder
             if (pos < 0 || pos >= h.Node.Length) return 0;
             int at = (int)pos;
             int got = Math.Min(count, h.Node.Length - at);
@@ -452,16 +446,14 @@ public static class SysMemoryNative
         private static int WriteAt(MemHandle h, byte[] src, int srcOffset, long pos, int count,
             bool movePosition)
         {
-            if (pos < 0 || pos > int.MaxValue) return -1;
+            if (pos < 0 || pos >= int.MaxValue) return -1;
             int at = (int)pos;
             int need = at + count;
+            // Stryker disable once Equality : resizing to the current length leaves the array unchanged
             if (need > h.Node.Data.Length)
-            {
-                int cap = Math.Max(need, Math.Max(64, h.Node.Data.Length * 2));
-                Array.Resize(ref h.Node.Data, cap);
-            }
+                Array.Resize(ref h.Node.Data, need);
             Buffer.BlockCopy(src, srcOffset, h.Node.Data, at, count);
-            if (need > h.Node.Length) h.Node.Length = need;
+            h.Node.Length = Math.Max(h.Node.Length, need);
             if (movePosition) h.Pos = need;
             return count;
         }
@@ -472,7 +464,7 @@ public static class SysMemoryNative
             string uid = "";
             if (w == 8)
             {
-                vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(name).Handle);
+                vm.Layout.WriteHandle(buffer, at, vm.Heap.NewString(name).Handle);
                 vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(uid).Handle);
                 vm.Layout.WriteHandle(buffer, at + 16, vm.Heap.NewString(uid).Handle);
                 vm.Layout.WriteHandle(buffer, at + 24, vm.Heap.NewString(uid).Handle);
@@ -487,7 +479,7 @@ public static class SysMemoryNative
                 vm.Layout.WriteWord(buffer, at + 96, 0);
                 return;
             }
-            vm.Layout.WriteHandle(buffer, at + 0, vm.Heap.NewString(name).Handle);
+            vm.Layout.WriteHandle(buffer, at, vm.Heap.NewString(name).Handle);
             vm.Layout.WriteHandle(buffer, at + 4, vm.Heap.NewString(uid).Handle);
             vm.Layout.WriteHandle(buffer, at + 8, vm.Heap.NewString(uid).Handle);
             vm.Layout.WriteHandle(buffer, at + 12, vm.Heap.NewString(uid).Handle);

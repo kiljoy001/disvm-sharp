@@ -56,6 +56,7 @@ public sealed class P9Mount
         var walk = await Client.WalkAsync(RootFid, fid, comps);
         if (walk.Wqid.Length != comps.Length)
         {
+            // Stryker disable once Statement : a partial Twalk does not establish the new fid
             await Client.ClunkAsync(fid);
             throw new DisRuntimeException($"9P: path not found: {path}");
         }
@@ -103,6 +104,7 @@ public sealed class P9Mount
         var walk = await Client.WalkAsync(RootFid, dirFid, comps[..^1]);
         if (walk.Wqid.Length != comps.Length - 1)
         {
+            // Stryker disable once Statement : a partial Twalk does not establish the new fid
             await Client.ClunkAsync(dirFid);
             throw new DisRuntimeException($"9P: parent not found: {path}");
         }
@@ -165,6 +167,7 @@ public sealed class P9File
             _dirPending.AddRange(r.Data.ToArray());
 
             int off = 0;
+            // Stryker disable once Equality : a 2-byte remainder is only an entry header and breaks before extraction
             while (off + 2 <= _dirPending.Count)
             {
                 int entrySize = _dirPending[off] | (_dirPending[off + 1] << 8);
@@ -177,8 +180,7 @@ public sealed class P9File
                 off += total;
             }
 
-            if (off > 0)
-                _dirPending.RemoveRange(0, off);
+            _dirPending.RemoveRange(0, off);
         }
 
         return entries;

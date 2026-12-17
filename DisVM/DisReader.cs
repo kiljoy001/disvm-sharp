@@ -81,6 +81,7 @@ internal sealed class DisReader
                 return (hi << 24) | (b1 << 16) | (b2 << 8) | b3;
             }
             default:
+                // Stryker disable once Statement, String : c & 0xC0 only yields the four handled cases
                 throw Error("unreachable operand encoding");
         }
     }

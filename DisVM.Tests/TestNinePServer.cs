@@ -18,14 +18,30 @@ public sealed class TestNinePServer
     public TestNinePServer(Stream stream)
     {
         _stream = stream;
+        var many = Enumerable.Range(0, 190).Select(i => DomNode.Text($"entry{i:D3}", this)).ToArray();
         _root = DomNode.Directory("dom",
             DomNode.Directory("data",
                 DomNode.Text("text", this),
-                DomNode.EventNode("event", this)));
+                DomNode.EventNode("event", this)),
+            DomNode.Directory("many", many),
+            DomNode.Directory("faildir"),
+            DomNode.Text("failread", this),
+            DomNode.Text("failwrite", this));
     }
 
     public string Text { get; private set; } = "0";
     public List<string> Writes { get; } = new();
+    public string? VersionRequest { get; private set; }
+    public uint AttachFid { get; private set; }
+    public string? AttachUname { get; private set; }
+    public string? AttachAname { get; private set; }
+    public List<byte> OpenModes { get; } = new();
+    public List<ulong> WriteOffsets { get; } = new();
+    public int MaxRead { get; set; } = int.MaxValue;
+    public string? CreatedName { get; private set; }
+    public uint CreatedPerm { get; private set; }
+    public byte CreatedMode { get; private set; }
+    public int ActiveFidCount => _fids.Count;
     public TaskCompletionSource<bool> EventReadPending { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource<bool>? _click;
 
@@ -57,13 +73,23 @@ public sealed class TestNinePServer
         switch (type)
         {
             case MessageTypes.Tversion:
-                _msize = Math.Min(new Tversion(frame).MSize, 65536);
+            {
+                var req = new Tversion(frame);
+                VersionRequest = req.Version;
+                _msize = Math.Min(req.MSize, 65536);
                 await WriteAsync(new Rversion(tag, _msize, "9P2000"), ct);
                 return;
+            }
             case MessageTypes.Tattach:
-                _fids[new Tattach(frame).Fid] = new Fid(_root);
+            {
+                var req = new Tattach(frame);
+                AttachFid = req.Fid;
+                AttachUname = req.Uname;
+                AttachAname = req.Aname;
+                _fids[req.Fid] = new Fid(_root);
                 await WriteAsync(new Rattach(tag, Qid(_root)), ct);
                 return;
+            }
             case MessageTypes.Twalk:
                 await WalkAsync(new Twalk(frame), tag, ct);
                 return;
@@ -71,14 +97,42 @@ public sealed class TestNinePServer
             {
                 var req = new Topen(frame);
                 if (!_fids.TryGetValue(req.Fid, out var fid)) { await ErrorAsync(tag, "unknown fid", ct); return; }
+                OpenModes.Add(req.Mode);
                 fid.Open = true;
                 await WriteAsync(new Ropen(tag, Qid(fid.Node), _msize - NinePConstants.HeaderSize - 4), ct);
+                return;
+            }
+            case MessageTypes.Tstat:
+            {
+                var req = new Tstat(frame);
+                if (!_fids.TryGetValue(req.Fid, out var fid)) { await ErrorAsync(tag, "unknown fid", ct); return; }
+                await WriteAsync(new Rstat(tag, StatFor(fid.Node)), ct);
+                return;
+            }
+            case MessageTypes.Tcreate:
+            {
+                var req = new Tcreate(frame);
+                if (!_fids.TryGetValue(req.Fid, out var fid) || !fid.Node.IsDirectory)
+                { await ErrorAsync(tag, "bad parent", ct); return; }
+                var child = DomNode.Text(req.Name, this);
+                fid.Node.Children.Add(child);
+                fid.Node = child;
+                fid.Open = true;
+                CreatedName = req.Name;
+                CreatedPerm = req.Perm;
+                CreatedMode = req.Mode;
+                await WriteAsync(new Rcreate(tag, Qid(child), _msize - NinePConstants.HeaderSize - 4), ct);
                 return;
             }
             case MessageTypes.Tread:
             {
                 var req = new Tread(frame);
                 if (!_fids.TryGetValue(req.Fid, out var fid) || !fid.Open) { await ErrorAsync(tag, "fid not open", ct); return; }
+                if (fid.Node.Name is "failread" or "faildir")
+                {
+                    await ErrorAsync(tag, "read failed", ct);
+                    return;
+                }
                 byte[] data;
                 if (fid.Node.IsEvent)
                 {
@@ -94,6 +148,8 @@ public sealed class TestNinePServer
                     data = DirectoryBytes(fid.Node);
                 int offset = req.Offset > (ulong)data.Length ? data.Length : (int)req.Offset;
                 int count = Math.Min((int)req.Count, data.Length - offset);
+                if (!fid.Node.IsDirectory)
+                    count = Math.Min(count, MaxRead);
                 await WriteAsync(new Rread(tag, data.AsMemory(offset, count)), ct);
                 return;
             }
@@ -101,6 +157,8 @@ public sealed class TestNinePServer
             {
                 var req = new Twrite(frame);
                 if (!_fids.TryGetValue(req.Fid, out var fid) || !fid.Node.IsText) { await ErrorAsync(tag, "not text", ct); return; }
+                WriteOffsets.Add(req.Offset);
+                if (fid.Node.Name == "failwrite") { await ErrorAsync(tag, "write failed", ct); return; }
                 string value = Encoding.UTF8.GetString(req.Data.ToArray());
                 Text = value;
                 Writes.Add(value);
@@ -196,6 +254,7 @@ public sealed class TestNinePServer
         public static DomNode Directory(string name, params DomNode[] children)
         { var n = new DomNode(name, true); n.Children.AddRange(children); return n; }
         public static DomNode Text(string name, TestNinePServer s) => new(name, false) { IsText = true };
+        public static DomNode File(string name) => new(name, false);
         public static DomNode EventNode(string name, TestNinePServer s) => new(name, false) { IsEvent = true };
     }
 }

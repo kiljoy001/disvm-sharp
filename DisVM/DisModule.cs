@@ -339,10 +339,12 @@ public sealed partial class DisModule
                 case 7: // DAPOP
                     break;
                 default:
+                    // Stryker disable once Bitwise : sm is a non-negative byte, so >> is already a logical shift
                     throw r.Error($"bad data item kind {sm >> 4}");
             }
             dataRecords.Add(new DisDataRecord
             {
+                // Stryker disable once Bitwise : sm is a non-negative byte, so >> is already a logical shift
                 Kind = sm >> 4,
                 TargetOffset = target,
                 Count = n,
@@ -421,7 +423,6 @@ public sealed partial class DisModule
                 r.ReadOperand(); // exception type index
                 int n = r.ReadOperand();
                 int count = n & 0xffff;
-                if (count < 0) throw r.Error("negative exception count");
                 var cases = new List<DisExceptionCase>(count);
                 for (int j = 0; j < count; j++)
                 {
@@ -439,7 +440,6 @@ public sealed partial class DisModule
                     Cases = cases,
                 });
             }
-            r.Skip(1);
         }
         int excLength = r.Position - excStart;
 

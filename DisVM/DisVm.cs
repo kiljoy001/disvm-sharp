@@ -16,7 +16,6 @@ public sealed class DisVm
 
     private readonly Dictionary<string, DisModule> _modules = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DisNativeModule> _natives = new(StringComparer.Ordinal);
-    private readonly List<ModuleInstance> _instances = new();
     private readonly Dictionary<int, DisFrame> _frames = new();
     private int _nextGcLive = 32768;
     private readonly Dictionary<int, (byte[] Buffer, int Offset)> _addresses = new();
@@ -212,7 +211,6 @@ public sealed class DisVm
                 }
                 if (!AdvanceClock())
                     throw new DisRuntimeException("all processes are blocked (deadlock); no runnable process or sleeper");
-                continue;
             }
 
             var p = _ready.Dequeue();
@@ -288,8 +286,9 @@ public sealed class DisVm
     {
         if (pattern == value)
             return true;
-        return pattern.Length > 0 && pattern[^1] == '*' &&
-            value.StartsWith(pattern[..^1], StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(pattern) || pattern[^1] != '*')
+            return false;
+        return value.StartsWith(pattern[..^1], StringComparison.Ordinal);
     }
 
     // A string exception is caught by the default handler of the innermost
@@ -329,7 +328,10 @@ public sealed class DisVm
                 return true;
             }
 
-            if (frame.SavedFp < 0 || !_frames.TryGetValue(frame.SavedFp, out DisFrame? caller))
+            DisFrame? caller = null;
+            // Stryker disable once Logical, Statement : missing caller falls through to a null frame and exits the loop
+            if (frame.SavedFp == -1 || !_frames.TryGetValue(frame.SavedFp, out caller))
+                // Stryker disable once Statement : caller is null when the condition holds, so falling through exits the loop
                 break;
             at = frame.SavedPc - 1;
             frame = caller;
@@ -366,20 +368,15 @@ public sealed class DisVm
         if (_sleeping.Count > 0)
         {
             long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
-            if (due < 0) due = 0;
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
-            pending = pending.Append(delay).ToArray();
         }
         var kill = _killSignal.Task;
-        var winner = await Task.WhenAny(pending.Append(kill));
-        if (ReferenceEquals(winner, kill))
-            return;
+        var tasks = new List<Task>(pending) { kill };
+        if (delay is not null) tasks.Add(delay);
+        var winner = await Task.WhenAny(tasks);
         if (delay is not null && ReferenceEquals(winner, delay))
-        {
             AdvanceClock();
-            return;
-        }
-        if (_pendingIo.Remove(winner, out var action))
+        else if (_pendingIo.Remove(winner, out var action))
             action();
     }
 
@@ -391,20 +388,15 @@ public sealed class DisVm
         if (_sleeping.Count > 0)
         {
             long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
-            if (due < 0) due = 0;
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
-            pending = pending.Append(delay).ToArray();
         }
         var kill = _killSignal.Task;
-        var winner = Task.WhenAny(pending.Append(kill)).GetAwaiter().GetResult();
-        if (ReferenceEquals(winner, kill))
-            return;
+        var tasks = new List<Task>(pending) { kill };
+        if (delay is not null) tasks.Add(delay);
+        var winner = Task.WhenAny(tasks).GetAwaiter().GetResult();
         if (delay is not null && ReferenceEquals(winner, delay))
-        {
             AdvanceClock();
-            return;
-        }
-        if (_pendingIo.Remove(winner, out var action))
+        else if (_pendingIo.Remove(winner, out var action))
             action();
     }
 
@@ -505,7 +497,6 @@ public sealed class DisVm
                 }
                 if (!AdvanceClock())
                     throw new DisRuntimeException("all processes are blocked (deadlock); no runnable process or sleeper");
-                continue;
             }
 
             var p = _ready.Dequeue();
@@ -590,7 +581,7 @@ public sealed class DisVm
             while (frame is not null && seen.Add(frame.Handle))
             {
                 liveFrames.Add(frame.Handle);
-                int fslots = Math.Min(frame.Type.Size, frame.Data.Length) / Layout.WordBytes;
+                int fslots = frame.Data.Length / Layout.WordBytes;
                 for (int slot = 0; slot < fslots; slot++)
                 {
                     long rawVal = Layout.WordBytes == 4
@@ -599,16 +590,17 @@ public sealed class DisVm
                     if (rawVal >= 0x20000000 && rawVal <= int.MaxValue && _frames.ContainsKey((int)rawVal))
                         liveFrames.Add((int)rawVal);
                 }
-                raw.Add((frame.Data, frame.Type));
-                if (frame.SavedMp is { Length: > 0 } &&
+                if (frame.SavedMp is { } smp &&
                     frame.SavedModule?.GetType(0) is { } smt)
-                    raw.Add((frame.SavedMp, smt));
-                frame = frame.SavedFp >= 0 && _frames.TryGetValue(frame.SavedFp, out var caller)
-                    ? caller : null;
+                    raw.Add((smp, smt));
+                // Stryker disable once Equality, Statement : SavedFp is -1 or a frame handle >= FirstFrameHandle, never 0, and a negative value also misses _frames on the next line
+                if (frame.SavedFp < 0) break;
+                // Stryker disable once Statement : a negative SavedFp is not in _frames, so the lookup breaks too
+                if (!_frames.TryGetValue(frame.SavedFp, out var caller)) break;
+                frame = caller;
             }
 
-            var mpType = p.Module.GetType(0);
-            if (mpType is not null && p.Mp.Length > 0)
+            if (p.Module.GetType(0) is { } mpType)
                 raw.Add((p.Mp, mpType));
         }
         // Frames kept alive only by a handle in another frame's slot
@@ -622,14 +614,11 @@ public sealed class DisVm
             if (_frames.TryGetValue(fh, out var lf))
                 raw.Add((lf.Data, lf.Type));
         Heap.CollectWithRawRoots(roots, raw);
-        if (_frames.Count > liveFrames.Count)
-        {
-            var dead = new List<int>(_frames.Count - liveFrames.Count);
-            foreach (int fh in _frames.Keys)
-                if (!liveFrames.Contains(fh)) dead.Add(fh);
-            foreach (int fh in dead)
-                _frames.Remove(fh);
-        }
+        var dead = new List<int>();
+        foreach (int fh in _frames.Keys)
+            if (!liveFrames.Contains(fh)) dead.Add(fh);
+        foreach (int fh in dead)
+            _frames.Remove(fh);
     }
 
     /// <summary>
@@ -655,7 +644,7 @@ public sealed class DisVm
     /// </summary>
     public void SleepCurrent(int milliseconds)
     {
-        if (milliseconds < 0) milliseconds = 0;
+        milliseconds = Math.Max(0, milliseconds);
         var p = _current ?? throw new DisRuntimeException("sleep outside a process");
         p.State = ProcessState.Sleeping;
         p.WakeAtMs = _clockMs + milliseconds;
@@ -725,7 +714,9 @@ public sealed class DisVm
                     break;
                 case 5: // DEFA: type index + element count
                 {
+                    // Stryker disable once String : DisModule.Load always supplies TypeIndex for DEFA
                     int ti = rec.TypeIndex ?? throw new DisFormatException("DEFA without type");
+                    // Stryker disable once String : DisModule.Load always supplies Index for DEFA
                     int n = rec.Index ?? throw new DisFormatException("DEFA without length");
                     var elem = module.GetType(ti)
                         ?? throw new DisFormatException($"DEFA unknown type {ti}");
@@ -739,6 +730,7 @@ public sealed class DisVm
                     int handle = Layout.ReadHandle(cur, at);
                     if (Heap.Resolve(handle) is not DisArray array)
                         throw new DisFormatException("DIND does not reference an array");
+                    // Stryker disable once String : DisModule.Load always supplies Index for DIND
                     int idx = rec.Index ?? throw new DisFormatException("DIND without index");
                     addrStack.Push((cur, curOff));
                     cur = array.Data;
@@ -761,6 +753,7 @@ public sealed class DisVm
                     }
                     break;
                 default:
+                    // Stryker disable once String : DisModule.Load rejects unknown kinds before building records
                     throw new DisFormatException($"unsupported data record kind {rec.Kind}");
             }
         }
@@ -780,12 +773,10 @@ public sealed class DisVm
 
     private void InitPointerSlots(byte[] data, DisTypeDescriptor type, int baseOffset, int totalSize)
     {
-        if (type.PointerMap.Length == 0 || data.Length == 0) return;
         int slots = Math.Min(type.Size, totalSize) / Layout.WordBytes;
         for (int slot = 0; slot < slots; slot++)
         {
             int off = baseOffset + slot * Layout.WordBytes;
-            if (off + Layout.WordBytes > data.Length) break;
             if (Layout.IsPointerSlot(type, slot))
                 Layout.WriteHandle(data, off, -1);
         }
@@ -975,7 +966,6 @@ public sealed class DisVm
         // The compiler places the two parameters at slots 5 and 6 after the
         // NREG register area; the context is nil, args is a list of strings.
         int w = Layout.WordBytes;
-        if (frame.Data.Length < 7 * w) return;
         DisList? list = null;
         for (int i = args.Length - 1; i >= 0; i--)
         {
@@ -1001,6 +991,7 @@ public sealed class DisVm
     {
         if (addr.Buffer is null)
             throw new DisRuntimeException("LEA of an invalid address");
+        // Stryker disable once Update : address tokens are opaque and only uniqueness matters
         int token = _nextAddress++;
         _addresses[token] = (addr.Buffer, addr.Offset);
         return token;
@@ -1075,7 +1066,6 @@ public sealed class DisVm
             }
             instance = new ModuleInstance(target, CreateModuleData(target), links);
         }
-        _instances.Add(instance);
         var mr = Heap.NewModuleRef(name, instance);
         WrP(Destination(inst), mr.Handle);
     }
@@ -1162,20 +1152,20 @@ public sealed class DisVm
 
     private static byte[] CopyValue(Addr addr, int size)
     {
-        if (addr.Buffer is null || addr.Offset < 0 || size < 0 ||
-            addr.Offset > addr.Buffer.Length - size)
+        var buffer = addr.Buffer!;
+        if (addr.Offset < 0 || size < 0 || addr.Offset > buffer.Length - size)
             throw new DisRuntimeException("channel value out of range");
         var value = new byte[size];
-        Array.Copy(addr.Buffer, addr.Offset, value, 0, size);
+        Array.Copy(buffer, addr.Offset, value, 0, size);
         return value;
     }
 
     private static void StoreValue(Addr addr, byte[] value)
     {
-        if (addr.Buffer is null || addr.Offset < 0 || value.Length < 0 ||
-            addr.Offset > addr.Buffer.Length - value.Length)
+        var buffer = addr.Buffer!;
+        if (addr.Offset < 0 || addr.Offset > buffer.Length - value.Length)
             throw new DisRuntimeException("channel destination out of range");
-        Array.Copy(value, 0, addr.Buffer, addr.Offset, value.Length);
+        Array.Copy(value, 0, buffer, addr.Offset, value.Length);
     }
 
     /// <summary>ISEND: source is the value, destination is the channel.</summary>
@@ -1214,7 +1204,7 @@ public sealed class DisVm
                     int eh = Layout.ReadHandle(array.Data, array.Offset + j * Layout.WordBytes);
                     if (Heap.Resolve(eh) is not DisChannel channel)
                         throw new DisRuntimeException("ALT array element is not a channel");
-                    cases.Add(new AltCase(channel, i < nsend, new Addr(valueAddr.Buffer!, valueAddr.Offset + Layout.WordBytes), j, valueAddr));
+                    cases.Add(new AltCase(channel, i < nsend, new Addr(valueAddr.Buffer!, valueAddr.Offset + Layout.WordBytes), j, valueAddr, i));
                 }
 
                 continue;
@@ -1222,7 +1212,7 @@ public sealed class DisVm
 
             if (Heap.Resolve(handle) is not DisChannel single)
                 throw new DisRuntimeException("ALT case is not a channel");
-            cases.Add(new AltCase(single, i < nsend, valueAddr, -1, default));
+            cases.Add(new AltCase(single, i < nsend, valueAddr, -1, default, i));
         }
 
         int ready = -1;
@@ -1238,7 +1228,7 @@ public sealed class DisVm
         if (ready >= 0)
         {
             PerformAlt(cases[ready]);
-            WrW(Destination(inst), ready);
+            WrW(Destination(inst), cases[ready].CaseIndex);
             return;
         }
 
@@ -1248,6 +1238,7 @@ public sealed class DisVm
             return;
         }
 
+        // Stryker disable once String : RunCore sets _current before executing an instruction
         var p = _current ?? throw new DisRuntimeException("ALT outside a process");
         p.Alt = new AltWait(cases, Destination(inst));
         p.State = ProcessState.Alt;
@@ -1267,7 +1258,8 @@ public sealed class DisVm
                 continue;
             }
 
-            if (p.Alt is not AltWait alt)
+            var alt = p.Alt as AltWait;
+            if (alt is null)
             {
                 _alts.RemoveAt(i);
                 continue;
@@ -1289,7 +1281,7 @@ public sealed class DisVm
             }
 
             PerformAlt(alt.Cases[ready]);
-            Layout.WriteWord(alt.Result.Buffer!, alt.Result.Offset, ready);
+            Layout.WriteWord(alt.Result.Buffer!, alt.Result.Offset, alt.Cases[ready].CaseIndex);
             p.Alt = null;
             _alts.RemoveAt(i);
             Wake(p);
@@ -1311,6 +1303,7 @@ public sealed class DisVm
             if (channel.RecvQueue.Count > 0)
             {
                 DisProcess r = channel.RecvQueue.Dequeue();
+                // Stryker disable once Statement, String : a queued receiver always has a destination buffer
                 if (r.RecvBuffer is null)
                     throw new DisRuntimeException("blocked receiver has no buffer");
                 Array.Copy(value, 0, r.RecvBuffer, r.RecvOffset, value.Length);
@@ -1330,7 +1323,15 @@ public sealed class DisVm
         if (channel.SendQueue.Count > 0)
         {
             DisProcess s = channel.SendQueue.Dequeue();
-            received = s.PendingValue ?? throw new DisRuntimeException("blocked sender has no value");
+            // Stryker disable once String : queued senders always carry a pending value
+            byte[] sent = s.PendingValue ?? throw new DisRuntimeException("blocked sender has no value");
+            if (channel.Buffer.Count > 0)
+            {
+                received = channel.Buffer[0];
+                channel.Buffer.RemoveAt(0);
+                channel.Buffer.Add(sent);
+            }
+            else received = sent;
             s.PendingValue = null;
             s.Channel = null;
             Wake(s);
@@ -1339,7 +1340,6 @@ public sealed class DisVm
         {
             received = channel.Buffer[0];
             channel.Buffer.RemoveAt(0);
-            AdmitSender(channel);
         }
 
         StoreValue(c.Value, received);
@@ -1347,7 +1347,7 @@ public sealed class DisVm
 
     private int WordAt(Addr a, int offset) => Layout.ReadWord(a.Buffer!, a.Offset + offset);
 
-    private sealed class AltCase(DisChannel channel, bool send, Addr value, int arrayIndex, Addr indexAddress)
+    private sealed class AltCase(DisChannel channel, bool send, Addr value, int arrayIndex, Addr indexAddress, int caseIndex)
     {
         public DisChannel Channel { get; } = channel;
 
@@ -1358,6 +1358,8 @@ public sealed class DisVm
         public int ArrayIndex { get; } = arrayIndex;
 
         public Addr IndexAddress { get; } = indexAddress;
+
+        public int CaseIndex { get; } = caseIndex;
 
         public bool Ready => Send
             ? Channel.RecvQueue.Count > 0 || Channel.Buffer.Count < Channel.Capacity
@@ -1379,6 +1381,7 @@ public sealed class DisVm
         if (c.RecvQueue.Count > 0)
         {
             var r = c.RecvQueue.Dequeue();
+            // Stryker disable once Statement, String : a queued receiver always has a destination buffer
             if (r.RecvBuffer is null)
                 throw new DisRuntimeException("blocked receiver has no buffer");
             Array.Copy(value, 0, r.RecvBuffer, r.RecvOffset, value.Length);
@@ -1394,6 +1397,7 @@ public sealed class DisVm
             return;
         }
 
+        // Stryker disable once String : RunCore sets _current before executing an instruction
         var p = _current ?? throw new DisRuntimeException("send outside a process");
         p.State = ProcessState.Send;
         p.Channel = c;
@@ -1409,7 +1413,14 @@ public sealed class DisVm
         if (c.SendQueue.Count > 0)
         {
             var s = c.SendQueue.Dequeue();
-            StoreValue(destAddr, s.PendingValue!);
+            byte[] sent = s.PendingValue!;
+            if (c.Buffer.Count > 0)
+            {
+                StoreValue(destAddr, c.Buffer[0]);
+                c.Buffer.RemoveAt(0);
+                c.Buffer.Add(sent);
+            }
+            else StoreValue(destAddr, sent);
             s.PendingValue = null;
             s.Channel = null;
             Wake(s);
@@ -1420,27 +1431,16 @@ public sealed class DisVm
         {
             StoreValue(destAddr, c.Buffer[0]);
             c.Buffer.RemoveAt(0);
-            AdmitSender(c);
             return;
         }
 
+        // Stryker disable once String : RunCore sets _current before executing an instruction
         var p = _current ?? throw new DisRuntimeException("recv outside a process");
         p.State = ProcessState.Recv;
         p.Channel = c;
         p.RecvBuffer = destAddr.Buffer;
         p.RecvOffset = destAddr.Offset;
         c.RecvQueue.Enqueue(p);
-    }
-
-    private void AdmitSender(DisChannel c)
-    {
-        if (c.Capacity == 0 || c.Buffer.Count >= c.Capacity || c.SendQueue.Count == 0)
-            return;
-        var s = c.SendQueue.Dequeue();
-        c.Buffer.Add(s.PendingValue!);
-        s.PendingValue = null;
-        s.Channel = null;
-        Wake(s);
     }
 
     /// <summary>
@@ -1457,6 +1457,12 @@ public sealed class DisVm
             {
                 var s = c.SendQueue.Dequeue();
                 value = s.PendingValue;
+                if (c.Buffer.Count > 0)
+                {
+                    value = c.Buffer[0];
+                    c.Buffer.RemoveAt(0);
+                    c.Buffer.Add(s.PendingValue!);
+                }
                 s.PendingValue = null;
                 s.Channel = null;
                 Wake(s);
@@ -1466,7 +1472,6 @@ public sealed class DisVm
             {
                 value = c.Buffer[0];
                 c.Buffer.RemoveAt(0);
-                AdmitSender(c);
                 return i;
             }
         }
@@ -1481,7 +1486,6 @@ public sealed class DisVm
         public Addr(byte[] buffer, int offset) { Buffer = buffer; Offset = offset; }
         public byte[]? Buffer { get; }
         public int Offset { get; }
-        public bool Valid => Buffer is not null;
     }
 
     private byte[] FrameData => _frame?.Data
@@ -1524,6 +1528,7 @@ public sealed class DisVm
             0x40 => Immediate(_immM, i.Middle!.Value), // AXIMM
             0x80 => new Addr(FrameData, i.Middle!.Value),  // AXINF
             0xC0 => new Addr(_mp, i.Middle!.Value),        // AXINM
+            // Stryker disable once String : add & 0xC0 only yields the four handled middle modes
             _ => throw new DisRuntimeException("bad middle mode"),
         };
     }
@@ -1576,13 +1581,15 @@ public sealed class DisVm
     // The frame's compiler temps: xec.c's Stmp at NREG words and Dtmp at NREG+2.
     private int TempWord(int slot) => Layout.ReadWord(FrameData, slot * Layout.WordBytes);
     private static int ShiftWord(long value, int amount)
+        // Stryker disable once Equality : amount == 0 shifts by zero either way
         => amount >= 0 ? unchecked((int)(value << amount)) : unchecked((int)(value >> -amount));
 
+    private static long ShiftLong(long value, int amount)
+        // Stryker disable once Equality : amount == 0 shifts by zero either way
+        => amount >= 0 ? value << amount : value >> -amount;
+
     private DisList? TailOf(Addr destination)
-    {
-        int h = RdP(destination);
-        return h < 0 ? null : Heap.Resolve(h) as DisList;
-    }
+        => Heap.Resolve(RdP(destination)) as DisList;
 
     private DisList ListOf(Addr a)
     {
@@ -1631,8 +1638,7 @@ public sealed class DisVm
                 int n = RdW(Middle(inst));
                 var src = Source(inst);
                 var dst = Destination(inst);
-                if (n < 0 || src.Buffer is null || dst.Buffer is null ||
-                    src.Offset + n > src.Buffer.Length || dst.Offset + n > dst.Buffer.Length)
+                if (n < 0 || src.Offset + n > src.Buffer!.Length || dst.Offset + n > dst.Buffer!.Length)
                     throw new DisRuntimeException("MOVM out of bounds");
                 Array.Copy(src.Buffer, src.Offset, dst.Buffer, dst.Offset, n);
                 return;
@@ -1644,9 +1650,8 @@ public sealed class DisVm
                     ?? throw new DisRuntimeException($"MOVMP unknown type {ti}");
                 var src = Source(inst);
                 var dst = Destination(inst);
-                if (src.Buffer is null || dst.Buffer is null ||
-                    src.Offset + t.Size > src.Buffer.Length ||
-                    dst.Offset + t.Size > dst.Buffer.Length)
+                if (src.Offset + t.Size > src.Buffer!.Length ||
+                    dst.Offset + t.Size > dst.Buffer!.Length)
                     throw new DisRuntimeException("MOVMP out of bounds");
                 Array.Copy(src.Buffer, src.Offset, dst.Buffer, dst.Offset, t.Size);
                 return;
@@ -1721,17 +1726,17 @@ public sealed class DisVm
     {
         switch (op)
         {
-            case Opcode.ISHLW:
-                WrW(Destination(inst), RdW(Middle(inst)) << (RdW(Source(inst)) & 31)); return;
             case Opcode.ISHRW:
                 WrW(Destination(inst), RdW(Middle(inst)) >> (RdW(Source(inst)) & 31)); return;
             case Opcode.ILSRW:
+                // Stryker disable once Bitwise : cast to uint makes >> a logical shift
                 WrW(Destination(inst), (int)((uint)RdW(Middle(inst)) >> (RdW(Source(inst)) & 31))); return;
             case Opcode.ISHLL:
                 WrL(Destination(inst), RdL(Middle(inst)) << (RdW(Source(inst)) & 63)); return;
             case Opcode.ISHRL:
                 WrL(Destination(inst), RdL(Middle(inst)) >> (RdW(Source(inst)) & 63)); return;
             case Opcode.ILSRL:
+                // Stryker disable once Bitwise : cast to ulong makes >> a logical shift
                 WrL(Destination(inst), (long)((ulong)RdL(Middle(inst)) >> (RdW(Source(inst)) & 63))); return;
 
             case Opcode.INEGF: WrF(Destination(inst), -RdF(Source(inst))); return;
@@ -1744,7 +1749,9 @@ public sealed class DisVm
                 return;
 
 
-            case Opcode.ISHRB: WrB(Destination(inst), (byte)(RdB(Middle(inst)) >> (RdW(Source(inst)) & 7))); return;
+            case Opcode.ISHRB:
+                // Stryker disable once Bitwise : a byte promotes to a non-negative int, so >> is logical
+                WrB(Destination(inst), (byte)(RdB(Middle(inst)) >> (RdW(Source(inst)) & 7))); return;
             case Opcode.IMULX:
             {
                 int p = TempWord(7);
@@ -1757,7 +1764,7 @@ public sealed class DisVm
             {
                 int p = TempWord(7);
                 long n = (long)RdW(Middle(inst));
-                n = p >= 0 ? n << p : n >> -p;
+                n = ShiftLong(n, p);
                 WrW(Destination(inst), (int)(n / RdW(Source(inst))));
                 return;
             }
@@ -1774,8 +1781,7 @@ public sealed class DisVm
                 int x = RdW(Middle(inst)), y = RdW(Source(inst));
                 int p = TempWord(7), a = TempWord(5);
                 if (x == 0 || y == 0) { WrW(Destination(inst), 0); return; }
-                long r = (long)x * y;
-                r = p >= 0 ? r << p : r >> -p;
+                long r = ShiftLong((long)x * y, p);
                 WrW(Destination(inst), (int)(r / a));
                 return;
             }
@@ -1785,8 +1791,7 @@ public sealed class DisVm
                 int x = RdW(Middle(inst)), y = RdW(Source(inst));
                 int p = TempWord(7), b = TempWord(5);
                 if (x == 0) { WrW(Destination(inst), 0); return; }
-                long n = (long)b * x;
-                n = p >= 0 ? n << p : n >> -p;
+                long n = ShiftLong((long)b * x, p);
                 WrW(Destination(inst), (int)(n / y));
                 return;
             }
@@ -1807,17 +1812,17 @@ public sealed class DisVm
                 if (x == 0 || y == 0) { WrW(Destination(inst), 0); return; }
                 bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
                 p >>= 2;
+                int sx = Math.Sign(x), sy = Math.Sign(y);
                 long v = 0, w = 0;
                 if (vnz)
                 {
                     v = a - 1;
-                    if (((x >= 0) != (y >= 0))) v = -v;
+                    if (sx != sy) v = -v;
                 }
 
-                if (wnz && ((!vnz && ((x > 0) != (y > 0))) || (vnz && ((x > 0) == (y > 0)))))
+                if (wnz && ((!vnz && sx != sy) || (vnz && sx == sy)))
                     w = (1L << -p) - 1;
-                long r = (long)x * y + w;
-                r = p >= 0 ? r << p : r >> -p;
+                long r = ShiftLong((long)x * y + w, p);
                 r += v;
                 WrW(Destination(inst), (int)(r / a));
                 return;
@@ -1830,16 +1835,17 @@ public sealed class DisVm
                 if (x == 0) { WrW(Destination(inst), 0); return; }
                 bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
                 p >>= 2;
+                int sx = Math.Sign(x), sy = Math.Sign(y);
                 long v = 0, w = 0;
                 if (vnz)
                 {
                     v = 1;
-                    if ((x >= 0) != (y >= 0)) v = -v;
+                    if (sx != sy) v = -v;
                 }
 
-                if (wnz && x <= 0) w = (1L << -p) - 1;
-                long s = (long)b * x + w;
-                s = p >= 0 ? s << p : s >> -p;
+                // Stryker disable once Equality : x == 0 already returned, so sx is never zero
+                if (wnz && sx < 0) w = (1L << -p) - 1;
+                long s = ShiftLong((long)b * x + w, p);
                 WrW(Destination(inst), (int)(s / y) + (int)v);
                 return;
             }
@@ -1851,16 +1857,18 @@ public sealed class DisVm
                 if (x == 0) { WrW(Destination(inst), 0); return; }
                 bool vnz = (p & 2) != 0, wnz = (p & 1) != 0;
                 p >>= 2;
+                int sx = Math.Sign(x);
                 long v = 0, w = 0;
                 if (vnz)
                 {
                     v = a - 1;
-                    if (x < 0) v = -v;
+                    // Stryker disable once Equality : x == 0 already returned, so sx is never zero
+                    if (sx < 0) v = -v;
                 }
 
-                if (wnz && ((!vnz && x < 0) || (vnz && x > 0))) w = (1L << -p) - 1;
-                long r = x + w;
-                r = p >= 0 ? r << p : r >> -p;
+                // Stryker disable once Equality : x == 0 already returned, so sx is never zero
+                if (wnz && ((!vnz && sx < 0) || (vnz && sx > 0))) w = (1L << -p) - 1;
+                long r = ShiftLong(x + w, p);
                 r += v;
                 WrW(Destination(inst), (int)(r / a));
                 return;
@@ -1869,6 +1877,7 @@ public sealed class DisVm
             case Opcode.ICVTFX:
             {
                 double v = RdF(Source(inst)) * RdF(Middle(inst));
+                // Stryker disable once Equality : at v == 0 both branches truncate to zero
                 WrW(Destination(inst), (int)(v < 0 ? v - 0.5 : v + 0.5));
                 return;
             }
@@ -1880,13 +1889,16 @@ public sealed class DisVm
             case Opcode.IEXPW:
             {
                 int x = RdW(Middle(inst)), n = RdW(Source(inst));
+                // Stryker disable once Equality : exponent zero yields 1 in either branch
                 bool inv = n < 0;
                 if (inv) n = -n;
                 int r = 1;
                 while (true)
                 {
                     if ((n & 1) != 0) r *= x;
-                    if ((n >>= 1) == 0) break;
+                    // Stryker disable once Bitwise : cast to uint makes >> a logical shift
+                    n = (int)((uint)n >> 1);
+                    if (n == 0) break;
                     x *= x;
                 }
 
@@ -1898,13 +1910,16 @@ public sealed class DisVm
             {
                 long x = RdL(Middle(inst));
                 int n = RdW(Source(inst));
+                // Stryker disable once Equality : exponent zero yields 1 in either branch
                 bool inv = n < 0;
                 if (inv) n = -n;
                 long r = 1;
                 while (true)
                 {
                     if ((n & 1) != 0) r *= x;
-                    if ((n >>= 1) == 0) break;
+                    // Stryker disable once Bitwise : cast to uint makes >> a logical shift
+                    n = (int)((uint)n >> 1);
+                    if (n == 0) break;
                     x *= x;
                 }
 
@@ -1916,13 +1931,16 @@ public sealed class DisVm
             {
                 double x = RdF(Middle(inst));
                 int n = RdW(Source(inst));
+                // Stryker disable once Equality : exponent zero yields 1 in either branch
                 bool inv = n < 0;
                 if (inv) n = -n;
                 double r = 1;
                 while (true)
                 {
                     if ((n & 1) != 0) r *= x;
-                    if ((n >>= 1) == 0) break;
+                    // Stryker disable once Bitwise : cast to uint makes >> a logical shift
+                    n = (int)((uint)n >> 1);
+                    if (n == 0) break;
                     x *= x;
                 }
 
@@ -1938,6 +1956,7 @@ public sealed class DisVm
             case Opcode.ICVTFW:
             {
                 double f = RdF(Source(inst));
+                // Stryker disable once Equality : at f == 0 both branches truncate to zero
                 WrW(Destination(inst), (int)(f < 0 ? f - .5 : f + .5)); return;
             }
             case Opcode.ICVTWL: WrL(Destination(inst), RdW(Source(inst))); return;
@@ -1946,6 +1965,7 @@ public sealed class DisVm
             case Opcode.ICVTFL:
             {
                 double f = RdF(Source(inst));
+                // Stryker disable once Equality : at f == 0 both branches truncate to zero
                 WrL(Destination(inst), (long)(f < 0 ? f - .5 : f + .5)); return;
             }
             case Opcode.ICVTWS: WrS(Destination(inst), (short)RdW(Source(inst))); return;
@@ -1989,19 +2009,19 @@ public sealed class DisVm
             case Opcode.ILENA:
             {
                 int h = RdP(Source(inst));
-                var a = h < 0 ? null : Heap.Resolve(h) as DisArray;
+                var a = Heap.Resolve(h) as DisArray;
                 WrW(Destination(inst), a?.Length ?? 0); return;
             }
             case Opcode.ILENC:
             {
                 int h = RdP(Source(inst));
-                WrW(Destination(inst), (h < 0 ? null : Heap.Resolve(h) as DisString)?.Length ?? 0); return;
+                WrW(Destination(inst), (Heap.Resolve(h) as DisString)?.Length ?? 0); return;
             }
             case Opcode.ILENL:
             {
                 int h = RdP(Source(inst));
                 int n = 0;
-                for (var l = h < 0 ? null : Heap.Resolve(h) as DisList; l is not null; l = l.Tail) n++;
+                for (var l = Heap.Resolve(h) as DisList; l is not null; l = l.Tail) n++;
                 WrW(Destination(inst), n); return;
             }
             case Opcode.INEW:
@@ -2065,7 +2085,7 @@ public sealed class DisVm
                 int end = RdW(Middle(inst));
                 int start = RdW(Source(inst));
                 int h = RdP(Destination(inst));
-                var source = h < 0 ? null : Heap.Resolve(h) as DisArray;
+                var source = Heap.Resolve(h) as DisArray;
                 int n = end - start;
                 if (source is null)
                 {
@@ -2080,10 +2100,10 @@ public sealed class DisVm
             case Opcode.ISLICELA:
             {
                 int h = RdP(Source(inst));
-                var source = h < 0 ? null : Heap.Resolve(h) as DisArray;
+                var source = Heap.Resolve(h) as DisArray;
                 if (source is null) return;
                 int hd = RdP(Destination(inst));
-                var destination = hd < 0 ? null : Heap.Resolve(hd) as DisArray;
+                var destination = Heap.Resolve(hd) as DisArray;
                 if (destination is null)
                     throw new DisRaiseException("dereference of nil");
                 int start = RdW(Middle(inst));
@@ -2099,7 +2119,7 @@ public sealed class DisVm
                 int start = RdW(Source(inst));
                 int end = RdW(Middle(inst));
                 int h = RdP(Destination(inst));
-                var source = h < 0 ? null : Heap.Resolve(h) as DisString;
+                var source = Heap.Resolve(h) as DisString;
                 if (source is null)
                 {
                     if (start == 0 && end == 0)
@@ -2162,13 +2182,13 @@ public sealed class DisVm
                     System.Globalization.CultureInfo.InvariantCulture)).Handle);
                 return;
             case Opcode.ICVTFC:
-                WrP(Destination(inst), Heap.NewString(RdF(Source(inst)).ToString("G",
+                WrP(Destination(inst), Heap.NewString(RdF(Source(inst)).ToString(
                     System.Globalization.CultureInfo.InvariantCulture)).Handle);
                 return;
             case Opcode.ICVTCW:
             {
                 int h = RdP(Source(inst));
-                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                var s = Heap.Resolve(h) as DisString;
                 WrW(Destination(inst), s is null ? 0 :
                     int.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
                         System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : 0);
@@ -2177,7 +2197,7 @@ public sealed class DisVm
             case Opcode.ICVTCL:
             {
                 int h = RdP(Source(inst));
-                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                var s = Heap.Resolve(h) as DisString;
                 WrL(Destination(inst), s is null ? 0 :
                     long.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
                         System.Globalization.CultureInfo.InvariantCulture, out long v) ? v : 0);
@@ -2186,7 +2206,7 @@ public sealed class DisVm
             case Opcode.ICVTCF:
             {
                 int h = RdP(Source(inst));
-                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                var s = Heap.Resolve(h) as DisString;
                 WrF(Destination(inst), s is null ? 0 :
                     double.TryParse(s.ToString(), System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0);
@@ -2223,8 +2243,10 @@ public sealed class DisVm
             {
                 int di = Destination(inst).Offset;
                 int dh = Layout.ReadHandle(Destination(inst).Buffer!, di);
-                var s = dh < 0 ? Heap.NewString("") : Heap.Resolve(dh) as DisString
-                    ?? throw new DisRuntimeException("INSC destination is not a string");
+                var s = Heap.Resolve(dh) as DisString;
+                if (dh >= 0 && s is null)
+                    throw new DisRuntimeException("INSC destination is not a string");
+                s ??= EmptyString;
                 int index = RdW(Middle(inst));
                 byte value = (byte)RdW(Source(inst));
                 if (index < 0 || index > s.Length)
@@ -2368,7 +2390,7 @@ public sealed class DisVm
             case Opcode.ICONSP:
             {
                 int dh = RdP(Destination(inst));
-                var tail = dh < 0 ? null : Heap.Resolve(dh) as DisList;
+                var tail = Heap.Resolve(dh) as DisList;
                 int sh = RdP(Source(inst));
                 var head = sh < 0 ? DisValue.Nil : DisValue.FromReference(
                     Heap.Resolve(sh) ?? throw new DisRuntimeException("CONSP stale pointer"));
@@ -2495,7 +2517,7 @@ public sealed class DisVm
                 if (f.SavedMp is not null)
                 {
                     _mp = f.SavedMp;
-                    _module = f.SavedModule ?? _module;
+                    _module = f.SavedModule!;
                 }
                 return;
             }
@@ -2569,7 +2591,7 @@ public sealed class DisVm
                 {
                     int at = table.Offset + 2 * w + i * 6 * w;
                     long lo = Layout.ReadBig(table.Buffer!, at);
-                    long hi = Layout.ReadBig(table.Buffer!, at + w);
+                    long hi = Layout.ReadBig(table.Buffer!, at + 8);
                     if (value >= lo && value < hi)
                     {
                         pc = Layout.ReadWord(table.Buffer!, at + 4 * w);

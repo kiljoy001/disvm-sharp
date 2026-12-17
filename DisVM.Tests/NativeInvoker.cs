@@ -3,6 +3,7 @@ using DisVM;
 
 namespace DisVM.Tests;
 
+/// <summary>Invoke one exported native function with a synthetic frame and inspect its return slot.</summary>
 public sealed class NativeInvoker
 {
     public DisVm Vm { get; }

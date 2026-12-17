@@ -15,7 +15,11 @@ public static class MathNative
         void Unary(string name, int signature, Func<double, double> fn)
             => math.Export(name, signature, (vm, frame) => vm.SetReturnReal(frame, fn(vm.ReadArgReal(frame, 0))));
         void Binary(string name, int signature, Func<double, double, double> fn)
-            => math.Export(name, signature, (vm, frame) => vm.SetReturnReal(frame, fn(vm.ReadArgReal(frame, 0), vm.ReadArgReal(frame, 1))));
+            => math.Export(name, signature, (vm, frame) =>
+            {
+                int next = 8 / vm.Layout.WordBytes;
+                vm.SetReturnReal(frame, fn(vm.ReadArgReal(frame, 0), vm.ReadArgReal(frame, next)));
+            });
 
         const int Real1 = unchecked((int)0xa1d1fe48);
         const int Real2 = unchecked((int)0xf293f6cf);
@@ -64,7 +68,11 @@ public static class MathNative
         math.Export("isnan", RealInt, (vm, frame) => vm.SetReturnWord(frame, double.IsNaN(vm.ReadArgReal(frame, 0)) ? 1 : 0));
         math.Export("ilogb", RealInt, (vm, frame) => vm.SetReturnWord(frame, Math.ILogB(vm.ReadArgReal(frame, 0))));
         math.Export("pow10", IntReal, (vm, frame) => vm.SetReturnReal(frame, Math.Pow(10, vm.ReadArgWord(frame, 0))));
-        math.Export("scalbn", RealInt2, (vm, frame) => vm.SetReturnReal(frame, Math.ScaleB(vm.ReadArgReal(frame, 0), vm.ReadArgWord(frame, 1))));
+        math.Export("scalbn", RealInt2, (vm, frame) =>
+        {
+            int next = 8 / vm.Layout.WordBytes;
+            vm.SetReturnReal(frame, Math.ScaleB(vm.ReadArgReal(frame, 0), vm.ReadArgWord(frame, next)));
+        });
         math.Export("bits32real", 0x40a58596, (vm, frame) => vm.SetReturnReal(frame, BitConverter.Int32BitsToSingle(vm.ReadArgWord(frame, 0))));
         math.Export("bits64real", 0x5463c72c, (vm, frame) => vm.SetReturnReal(frame, BitConverter.Int64BitsToDouble(vm.ReadArgBig(frame, 0))));
         math.Export("realbits32", RealInt, (vm, frame) => vm.SetReturnWord(frame, BitConverter.SingleToInt32Bits((float)vm.ReadArgReal(frame, 0))));
@@ -148,10 +156,14 @@ public static class MathNative
     private static double NextAfter(double x, double y)
     {
         if (double.IsNaN(x) || double.IsNaN(y))
+        {
+            // Stryker disable once Arithmetic : addition and subtraction propagate NaN operands identically
             return x + y;
+        }
         if (x == y)
             return y;
         long bits = BitConverter.DoubleToInt64Bits(x);
+        // Stryker disable once Equality : equal values returned above, so >= and > have the same result
         if ((y > x) == (x >= 0))
             bits++;
         else

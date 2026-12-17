@@ -20,6 +20,9 @@ public sealed class TestModuleBuilder
     private readonly List<byte> _data = new();
     private readonly List<(int Size, byte[] Map)> _types = new();
     private readonly List<string[]> _ldt = new();
+    private readonly List<int[]> _ldtSigs = new();
+    private readonly List<(int Pc, int DescriptorIndex, int Signature, string Name)> _links = new();
+    private readonly List<(int Eoff, int Pc1, int Pc2, (string Name, int Pc)[] Cases, int DefaultPc)> _handlers = new();
     private int _instructionCount;
 
     public TestModuleBuilder(WordSize wordSize)
@@ -101,12 +104,102 @@ public sealed class TestModuleBuilder
         _data.Add((byte)value);
     }
 
+    public void AddDefB(byte value, int targetOffset)
+    {
+        _data.Add((byte)((1 << 4) | 1));
+        WriteOperand(_data, targetOffset);
+        _data.Add(value);
+    }
+
+    public void AddDefL(long value, int targetOffset)
+    {
+        _data.Add((byte)((8 << 4) | 1));
+        WriteOperand(_data, targetOffset);
+        WriteBe32((int)(value >> 32));
+        WriteBe32((int)value);
+    }
+
+    public void AddDefF(double value, int targetOffset)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(value);
+        _data.Add((byte)((4 << 4) | 1));
+        WriteOperand(_data, targetOffset);
+        WriteBe32((int)(bits >> 32));
+        WriteBe32((int)bits);
+    }
+
+    public void AddDefWValues(int[] values, int targetOffset)
+    {
+        int n = values.Length;
+        if (n is > 0 and <= 15) _data.Add((byte)((2 << 4) | n));
+        else { _data.Add(2 << 4); WriteOperand(_data, n); }
+        WriteOperand(_data, targetOffset);
+        foreach (int v in values) WriteBe32(v);
+    }
+
+    public void AddDefLValues(long[] values, int targetOffset)
+    {
+        int n = values.Length;
+        if (n is > 0 and <= 15) _data.Add((byte)((8 << 4) | n));
+        else { _data.Add(8 << 4); WriteOperand(_data, n); }
+        WriteOperand(_data, targetOffset);
+        foreach (long v in values) { WriteBe32((int)(v >> 32)); WriteBe32((int)v); }
+    }
+
+    public void AddDefFValues(double[] values, int targetOffset)
+    {
+        int n = values.Length;
+        if (n is > 0 and <= 15) _data.Add((byte)((4 << 4) | n));
+        else { _data.Add(4 << 4); WriteOperand(_data, n); }
+        WriteOperand(_data, targetOffset);
+        foreach (double v in values)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(v);
+            WriteBe32((int)(bits >> 32)); WriteBe32((int)bits);
+        }
+    }
+
+    public void AddDefDind(int index, int targetOffset = 0)
+    {
+        _data.Add((byte)((6 << 4) | 1));
+        WriteOperand(_data, targetOffset);
+        WriteBe32(index);
+    }
+
+    public void AddDefDapop()
+    {
+        _data.Add((byte)((7 << 4) | 1));
+        WriteOperand(_data, 0);
+    }
+
+    private void WriteBe32(int value)
+    {
+        _data.Add((byte)(value >> 24));
+        _data.Add((byte)(value >> 16));
+        _data.Add((byte)(value >> 8));
+        _data.Add((byte)value);
+    }
+
     /// <summary>Add a HASLDT import group; returns its ILOAD index.</summary>
     public int AddLinkage(params string[] imports)
     {
         _ldt.Add(imports);
+        _ldtSigs.Add(new int[imports.Length]);
         return _ldt.Count - 1;
     }
+
+    public int AddLinkageWithSignatures(params (string Name, int Signature)[] imports)
+    {
+        _ldt.Add(imports.Select(i => i.Name).ToArray());
+        _ldtSigs.Add(imports.Select(i => i.Signature).ToArray());
+        return _ldt.Count - 1;
+    }
+
+    public void AddExternalLink(int pc, int descriptorIndex, int signature, string name)
+        => _links.Add((pc, descriptorIndex, signature, name));
+
+    public void AddHandler(int eoff, int pc1, int pc2, int defaultPc, params (string Name, int Pc)[] cases)
+        => _handlers.Add((eoff, pc1, pc2, cases, defaultPc));
 
     public int LocalOffset(int localIndex) => (5 + localIndex) * _w;
 
@@ -265,12 +358,13 @@ public sealed class TestModuleBuilder
     {
         var image = new List<byte>();
         WriteOperand(image, 819248); // XMAGIC
-        WriteOperand(image, _ldt.Count > 0 ? 0x40 : 0); // rt: HASLDT when imports exist
+        int rt = (_ldt.Count > 0 ? 0x40 : 0) | (_handlers.Count > 0 ? 0x20 : 0);
+        WriteOperand(image, rt); // HASLDT when imports exist, HASEXCEPT when handlers exist
         WriteOperand(image, 65536);  // ss
         WriteOperand(image, _instructionCount);
         WriteOperand(image, dataSize);
         WriteOperand(image, _types.Count);
-        WriteOperand(image, 0);      // lsize
+        WriteOperand(image, _links.Count); // lsize
         WriteOperand(image, entryPc);
         WriteOperand(image, entryType);
 
@@ -289,24 +383,58 @@ public sealed class TestModuleBuilder
         image.Add(0); // end of module data records
         image.AddRange(System.Text.Encoding.UTF8.GetBytes("Test"));
         image.Add(0);
+        foreach (var link in _links)
+        {
+            WriteOperand(image, link.Pc);
+            WriteOperand(image, link.DescriptorIndex);
+            WriteWordBE(image, link.Signature);
+            image.AddRange(System.Text.Encoding.UTF8.GetBytes(link.Name));
+            image.Add(0);
+        }
 
-        // External links are empty (lsize=0), then the HASLDT groups.
         if (_ldt.Count > 0)
         {
             WriteOperand(image, _ldt.Count);
-            foreach (var group in _ldt)
+            for (int gi = 0; gi < _ldt.Count; gi++)
             {
+                var group = _ldt[gi];
+                var sigs = _ldtSigs[gi];
                 WriteOperand(image, group.Length);
-                foreach (var name in group)
+                for (int j = 0; j < group.Length; j++)
                 {
-                    image.AddRange(new byte[4]); // 32-bit signature
-                    image.AddRange(System.Text.Encoding.UTF8.GetBytes(name));
+                    WriteWordBE(image, sigs[j]);
+                    image.AddRange(System.Text.Encoding.UTF8.GetBytes(group[j]));
                     image.Add(0);
                 }
             }
             image.Add(0); // load.c istream++ after the table
         }
+        if (_handlers.Count > 0)
+        {
+            WriteOperand(image, _handlers.Count);
+            foreach (var h in _handlers)
+            {
+                WriteOperand(image, h.Eoff);
+                WriteOperand(image, h.Pc1);
+                WriteOperand(image, h.Pc2);
+                WriteOperand(image, 0); // exception type index (unused)
+                WriteOperand(image, h.Cases.Length);
+                foreach (var c in h.Cases)
+                {
+                    image.AddRange(System.Text.Encoding.UTF8.GetBytes(c.Name));
+                    image.Add(0);
+                    WriteOperand(image, c.Pc);
+                }
+                WriteOperand(image, h.DefaultPc);
+            }
+        }
         return image.ToArray();
+    }
+
+    private static void WriteWordBE(List<byte> image, int value)
+    {
+        image.Add((byte)(value >> 24)); image.Add((byte)(value >> 16));
+        image.Add((byte)(value >> 8)); image.Add((byte)value);
     }
 
     private static void WriteOperand(List<byte> image, int value)
