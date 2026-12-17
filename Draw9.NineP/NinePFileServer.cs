@@ -184,6 +184,7 @@ public sealed class NinePFileServer
                 if (fid.Node.IsDirectory)
                 {
                     var data = fid.DirectoryData ??= NinePFid.DirectoryBytes(fid.Node);
+                    // Stryker disable once Equality : offset == length produces a zero-length read either way
                     int offset = request.Offset > (ulong)data.Length ? data.Length : (int)request.Offset;
                     int count = Math.Min((int)request.Count, data.Length - offset);
                     await WriteAsync(new Rread(tag, data.AsMemory(offset, count)), cancellationToken);
@@ -268,6 +269,7 @@ public sealed class NinePFileServer
 
         var frame = new byte[(int)size];
         header.CopyTo(frame, 0);
+        // Stryker disable once Equality : an empty ReadExactlyAsync at the header size is a no-op
         if (size > NinePConstants.HeaderSize)
             await _stream.ReadExactlyAsync(frame.AsMemory(NinePConstants.HeaderSize),
                 cancellationToken);

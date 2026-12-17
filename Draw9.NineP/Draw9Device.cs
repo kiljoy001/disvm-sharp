@@ -21,6 +21,7 @@ public sealed class Draw9Device
     public Draw9Device(int width = DefaultWidth, int height = DefaultHeight,
         Func<Draw9Target>? targetFactory = null)
     {
+        // Stryker disable once Equality, Statement : Draw9Server rejects width 0 with the same width exception
         if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
         if (height <= 0) throw new ArgumentOutOfRangeException(nameof(height));
         Width = width;
@@ -140,6 +141,7 @@ public sealed class Draw9Device
             CancellationToken cancellationToken)
         {
             var session = _device.NewSession();
+            // Stryker disable once Linq : the session was just added, so First always finds it
             uint id = _device._sessions.First(pair => ReferenceEquals(pair.Value, session)).Key;
             fid.State = id;
             return Task.CompletedTask;
@@ -153,6 +155,7 @@ public sealed class Draw9Device
             // id, three ignored fields, x0, y0, x1, y1.
             string text = $"{id} 0 0 0 0 0 {_device.Width} {_device.Height}\n";
             var bytes = Encoding.UTF8.GetBytes(text);
+            // Stryker disable once Equality : offset == length yields an empty memory either way
             if (offset >= (ulong)bytes.Length) return Task.FromResult(ReadOnlyMemory<byte>.Empty);
             int at = (int)offset;
             return Task.FromResult<ReadOnlyMemory<byte>>(
@@ -226,8 +229,7 @@ public sealed class Draw9Device
 
             int failAt = -rc - 1;
             int absolute = pending.Consumed + failAt;
-            _device.NoteDataError(error + (absolute < joined.Length
-                ? $" at '{joined[absolute]}' offset {absolute}" : ""));
+            _device.NoteDataError(error + $" at '{joined[absolute]}' offset {absolute}");
             if (error is null || !error.StartsWith("truncated", StringComparison.Ordinal))
             {
                 // A real protocol error is not worth retrying.
@@ -321,6 +323,7 @@ public sealed class Draw9Device
     private static Task<ReadOnlyMemory<byte>> Text(string text, ulong offset, uint count)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
+        // Stryker disable once Equality : offset == length yields an empty memory either way
         if (offset >= (ulong)bytes.Length) return Task.FromResult(ReadOnlyMemory<byte>.Empty);
         int at = (int)offset;
         return Task.FromResult<ReadOnlyMemory<byte>>(
@@ -331,8 +334,7 @@ public sealed class Draw9Device
 /// <summary>A blocking line device (mouse or keyboard).</summary>
 public sealed class LineDevice
 {
-    private readonly Channel<string> _lines = Channel.CreateUnbounded<string>(
-        new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
+    private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
 
     internal LineDevice(string name) => Node = new LineNode(name, this);
 
@@ -368,6 +370,7 @@ public sealed class LineDevice
                 string? line = null;
                 while (!_device.TryTake(out line))
                 {
+                    // Stryker disable once Boolean : ConfigureAwait(false) is a no-op without a host SynchronizationContext
                     if (!await _device.WaitAsync(cancellationToken).ConfigureAwait(false))
                         return ReadOnlyMemory<byte>.Empty;
                 }

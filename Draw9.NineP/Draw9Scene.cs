@@ -44,7 +44,6 @@ public sealed class Draw9Scene
             string line = raw.Trim();
             if (line.Length == 0) continue;
             string[] p = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (p.Length == 0) continue;
 
             switch (p[0])
             {

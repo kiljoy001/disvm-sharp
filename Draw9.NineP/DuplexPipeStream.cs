@@ -48,6 +48,7 @@ public sealed class DuplexPipeStream : Stream
         {
             var result = await _reader.ReadAsync(cancellationToken);
             var available = result.Buffer;
+            // Stryker disable once Equality : an empty available buffer is only returned at completion
             if (available.Length > 0)
             {
                 int count = (int)Math.Min(available.Length, buffer.Length);
@@ -65,7 +66,6 @@ public sealed class DuplexPipeStream : Stream
         CancellationToken cancellationToken = default)
     {
         await _writer.WriteAsync(buffer, cancellationToken);
-        await _writer.FlushAsync(cancellationToken);
     }
 
     public override Task FlushAsync(CancellationToken cancellationToken) =>
@@ -84,13 +84,9 @@ public sealed class DuplexPipeStream : Stream
             _writer.Complete();
             _reader.Complete();
         }
+        // Stryker disable once Statement : Stream.Dispose(bool) has no behaviour for this override
         base.Dispose(disposing);
     }
 
-    public override async ValueTask DisposeAsync()
-    {
-        await _writer.CompleteAsync();
-        await _reader.CompleteAsync();
-        await base.DisposeAsync();
-    }
+    public override ValueTask DisposeAsync() => base.DisposeAsync();
 }

@@ -66,6 +66,7 @@ public sealed class NinePMemoryFile : NinePNode
     public override Task<ReadOnlyMemory<byte>> ReadAsync(NinePFid fid, ulong offset,
         uint count, CancellationToken cancellationToken)
     {
+        // Stryker disable once Equality : offset == length yields an empty memory either way
         if (offset >= (ulong)_data.Length) return Task.FromResult(ReadOnlyMemory<byte>.Empty);
         int at = (int)offset;
         int n = (int)Math.Min(count, (uint)(_data.Length - at));
@@ -100,6 +101,7 @@ public sealed class NinePMemoryWritable : NinePNode
     public override Task<ReadOnlyMemory<byte>> ReadAsync(NinePFid fid, ulong offset,
         uint count, CancellationToken cancellationToken)
     {
+        // Stryker disable once Equality : offset == length yields an empty memory either way
         if (offset >= (ulong)_data.Length)
             return Task.FromResult(ReadOnlyMemory<byte>.Empty);
         int at = (int)offset;
@@ -112,6 +114,7 @@ public sealed class NinePMemoryWritable : NinePNode
     {
         int at = (int)Math.Min(offset, int.MaxValue);
         int end = at + data.Length;
+        // Stryker disable once Equality : resizing to the same length is a no-op
         if (end > _data.Length)
             Array.Resize(ref _data, end);
         data.CopyTo(_data.AsMemory(at, data.Length));
