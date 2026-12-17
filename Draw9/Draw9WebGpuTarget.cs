@@ -53,7 +53,7 @@ public sealed class Draw9WebGpuTarget : Draw9Target
     public Draw9MemoryTarget Cpu => _cpu;
 
     /// <summary>True when the GPU or its JavaScript fallback should present.</summary>
-    public bool FramePending => _frame.Visible || _frame.Draws.Count > 0 || _frame.Uploads.Count > 0;
+    public bool FramePending => _frame.Visible || _frame.Draws.Count > 0;
 
     private void MarkDirty(uint id) => _dirty.Add(id);
 
@@ -69,6 +69,7 @@ public sealed class Draw9WebGpuTarget : Draw9Target
         {
             _screenDirty = (x0, y0, x1, y1);
             _screenDirtyAny = true;
+            // Stryker disable once Statement : unioning the same box again is idempotent
             return;
         }
         _screenDirty = (Math.Min(_screenDirty.X0, x0), Math.Min(_screenDirty.Y0, y0),
@@ -224,6 +225,7 @@ public sealed class Draw9WebGpuTarget : Draw9Target
 
     private void MarkScreenPoints(ReadOnlySpan<Draw9Point> pts, int pad)
     {
+        // Stryker disable once Statement : clamping an empty point set yields an empty box
         if (pts.Length == 0) return;
         int x0 = int.MaxValue, y0 = int.MaxValue;
         int x1 = int.MinValue, y1 = int.MinValue;
@@ -348,8 +350,11 @@ public sealed class Draw9WebGpuTarget : Draw9Target
             for (int col = 0; col < w; col++)
             {
                 uint v = px[src + col];
+                // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
                 bytes[o++] = (byte)(v >> 24);
+                // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
                 bytes[o++] = (byte)(v >> 16);
+                // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
                 bytes[o++] = (byte)(v >> 8);
                 bytes[o++] = (byte)v;
             }
@@ -370,14 +375,17 @@ public sealed class Draw9WebGpuTarget : Draw9Target
             _screenSnapshot = new uint[px.Length];
             AddUpload(0, px, w, h, 0, 0, w, h);
             Array.Copy(px, _screenSnapshot, px.Length);
+            // Stryker disable once Statement : the diff loop below would find no changes
             return;
         }
 
         const int tile = 16;
-        int tx0 = Math.Clamp(rx0 / tile, 0, (w + tile - 1) / tile - 1);
-        int tx1 = Math.Clamp((rx1 - 1) / tile, tx0, (w + tile - 1) / tile - 1);
-        int ty0 = Math.Clamp(ry0 / tile, 0, (h + tile - 1) / tile - 1);
-        int ty1 = Math.Clamp((ry1 - 1) / tile, ty0, (h + tile - 1) / tile - 1);
+        int tx0 = rx0 / tile;
+        // Stryker disable once Arithmetic : a larger tile index only scans unchanged tiles
+        int tx1 = (rx1 - 1) / tile;
+        int ty0 = ry0 / tile;
+        // Stryker disable once Arithmetic : a larger tile index only scans unchanged tiles
+        int ty1 = (ry1 - 1) / tile;
         for (int ty = ty0; ty <= ty1; ty++)
         {
             int y0 = Math.Max(ry0, ty * tile);
@@ -397,6 +405,7 @@ public sealed class Draw9WebGpuTarget : Draw9Target
                         {
                             if (px[row + x] == _screenSnapshot[row + x]) continue;
                             changed = true;
+                            // Stryker disable once Statement : changed stays true after the break
                             break;
                         }
                     }

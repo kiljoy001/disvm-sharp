@@ -159,14 +159,18 @@ public sealed class Draw9Buffer
     public void PutUInt16(int value)
     {
         PutByte(value);
+        // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
         PutByte(value >> 8);
     }
 
     public void PutUInt32(uint value)
     {
         PutByte((int)value);
+        // Stryker disable once Bitwise : value is uint, so >> and >>> are identical
         PutByte((int)(value >> 8));
+        // Stryker disable once Bitwise : value is uint, so >> and >>> are identical
         PutByte((int)(value >> 16));
+        // Stryker disable once Bitwise : value is uint, so >> and >>> are identical
         PutByte((int)(value >> 24));
     }
 
@@ -194,7 +198,9 @@ public sealed class Draw9Buffer
         }
 
         PutByte(0x80 | (newValue & 0x7F));
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         PutByte((newValue >> 7) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         PutByte((newValue >> 15) & 0xFF);
     }
 

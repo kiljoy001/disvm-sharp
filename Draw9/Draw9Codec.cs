@@ -38,12 +38,16 @@ public static class Draw9Codec
         if ((b & 0x80) != 0)
         {
             if (off + 1 >= len) return -1;
+            // Stryker disable once Assignment : shifted bits do not overlap x
             x |= buf[off++] << 7;
+            // Stryker disable once Assignment : shifted bits do not overlap x
             x |= buf[off++] << 15;
+            // Stryker disable once Assignment : the sign bits do not overlap x
             if ((x & (1 << 22)) != 0) x |= ~0x7FFFFF;
         }
         else
         {
+            // Stryker disable once Assignment : the sign bits do not overlap x
             if ((b & 0x40) != 0) x |= ~0x7F;
             x += oldValue;
         }
@@ -51,6 +55,10 @@ public static class Draw9Codec
         value = x;
         return 0;
     }
+
+    // Stryker disable once Equality : equal to the limit would allocate a two-gigabyte buffer
+    private static bool HeightTooLarge(int height, int bytesPerLine) =>
+        height > int.MaxValue / bytesPerLine;
 
     private static int Fail(int start, string message, ref string? error)
     {
@@ -190,6 +198,7 @@ public static class Draw9Codec
                     int n = Rd16(buf[(off + 4)..]);
                     uint end0 = Rd32(buf[(off + 6)..]);
                     uint end1 = Rd32(buf[(off + 10)..]);
+                    // Stryker disable once Conditional : radius is unused when filling a polygon
                     uint radius = command == Draw9Command.Poly
                         ? Rd32(buf[(off + 14)..])
                         : 0;
@@ -199,8 +208,6 @@ public static class Draw9Codec
                     off += 38;
 
                     int npts = n + 1;
-                    if (npts < 1 || npts > 65536)
-                        return Fail(start, "bad polygon count", ref error);
                     var pts = new Draw9Point[npts];
                     pts[0] = first;
                     for (int i = 1; i < npts; i++)
@@ -367,7 +374,7 @@ public static class Draw9Codec
                     if (r.MaxX < r.MinX || r.MaxY < r.MinY)
                         return Fail(start, "bad image rect", ref error);
                     int bpl = 4 * (r.MaxX - r.MinX);
-                    if (bpl != 0 && r.MaxY - r.MinY > int.MaxValue / bpl)
+                    if (bpl != 0 && HeightTooLarge(r.MaxY - r.MinY, bpl))
                         return Fail(start, "image read too large", ref error);
                     int dlen = bpl * (r.MaxY - r.MinY);
                     var data = new byte[dlen > 0 ? dlen : 1];

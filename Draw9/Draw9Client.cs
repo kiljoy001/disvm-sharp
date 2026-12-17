@@ -46,6 +46,7 @@ public sealed class Draw9Client
         buf[0] = (byte)'H';
         buf[1] = (byte)flags;
         buf[2] = (byte)(n & 0xFF);
+        // Stryker disable once Bitwise : n <= 255 gives the same zero high byte under >>, >>> and <<
         buf[3] = (byte)((n >> 8) & 0xFF);
         bytes.AsSpan(0, n).CopyTo(buf.AsSpan(4));
         return write(buf) < 0 ? -1 : 0;

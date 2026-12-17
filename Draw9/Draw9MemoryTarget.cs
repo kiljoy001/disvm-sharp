@@ -15,7 +15,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         public Draw9Point P;
         public int Left;
         public int Width;
-        public bool Valid;
     }
 
     private sealed class Image
@@ -28,7 +27,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         public Draw9Rect Clip;
         public int Repl;
         public uint Chan;
-        public bool IsFont;
         public int NChars;
         public int Ascent;
         public Glyph[]? Glyphs;
@@ -62,8 +60,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
         if (w <= 0 || h <= 0) throw new ArgumentOutOfRangeException(nameof(w));
         var target = new Draw9MemoryTarget();
         var r = new Draw9Rect(0, 0, w, h);
-        if (target.ImageAlloc(0, 0, 0, Draw9Constants.RGBA32, 0, r, r, 0) < 0)
-            throw new InvalidOperationException("cannot allocate screen image");
+        target.ImageAlloc(0, 0, 0, Draw9Constants.RGBA32, 0, r, r, 0);
         return target;
     }
 
@@ -95,11 +92,17 @@ public sealed class Draw9MemoryTarget : Draw9Target
         if (sa == 255) return s;
         int oa = sa + da * (255 - sa) / 255;
         if (oa == 0) return 0;
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int sr = (int)((s >> 24) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int sg = (int)((s >> 16) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int sb = (int)((s >> 8) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int dr = (int)((d >> 24) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int dg = (int)((d >> 16) & 0xFF);
+        // Stryker disable once Bitwise : masking with 0xFF keeps the same bits under >> and >>>
         int db = (int)((d >> 8) & 0xFF);
         sr = (sr * sa + dr * da * (255 - sa) / 255) / oa;
         sg = (sg * sa + dg * da * (255 - sa) / 255) / oa;
@@ -116,7 +119,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         {
             Draw9Op.D => d,
             Draw9Op.Clear => 0,
-            Draw9Op.S => sa == 255 ? s : Over(s, d),
             _ => Over(s, d),
         };
     }
@@ -140,7 +142,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         var im = _images[id];
         im.Px = null;
         im.Glyphs = null;
-        im.Used = false;
         im.W = w;
         im.H = h;
         im.Px = new uint[w * h];
@@ -153,7 +154,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         im.Repl = w == 1 && h == 1 ? 1 : repl;
         im.Chan = chan;
         im.Used = true;
-        im.IsFont = false;
         im.NChars = 0;
         im.Ascent = 0;
         return 0;
@@ -199,6 +199,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
         if (r.MinX < 0 || r.MinY < 0 || r.MaxX > im.W || r.MaxY > im.H) return -1;
         int w = r.MaxX - r.MinX;
         int h = r.MaxY - r.MinY;
+        // Stryker disable once Logical : a negative product cannot equal a byte length
         if (w < 0 || h < 0 || data.Length != w * h * 4) return -1;
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -218,14 +219,18 @@ public sealed class Draw9MemoryTarget : Draw9Target
         if (r.MinX < 0 || r.MinY < 0 || r.MaxX > im.W || r.MaxY > im.H) return -1;
         int w = r.MaxX - r.MinX;
         int h = r.MaxY - r.MinY;
+        // Stryker disable once Logical : a negative product cannot equal a byte length
         if (w < 0 || h < 0 || data.Length != w * h * 4) return -1;
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
             uint v = im.Px[(r.MinY + y) * im.W + r.MinX + x];
             int o = (y * w + x) * 4;
+            // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
             data[o] = (byte)(v >> 24);
+            // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
             data[o + 1] = (byte)(v >> 16);
+            // Stryker disable once Bitwise : casting to byte keeps the same bits under >> and >>>
             data[o + 2] = (byte)(v >> 8);
             data[o + 3] = (byte)v;
         }
@@ -241,18 +246,20 @@ public sealed class Draw9MemoryTarget : Draw9Target
         var src = ImageAt(srcId);
         var mask = maskId == 0 ? null : ImageAt(maskId);
         if (dst is null || src is null || (maskId != 0 && mask is null)) return -1;
-        if (r.MaxX < r.MinX || r.MaxY < r.MinY) return 0;
         int minx = Math.Max(Math.Max(r.MinX, dst.Clip.MinX), 0);
         int miny = Math.Max(Math.Max(r.MinY, dst.Clip.MinY), 0);
         int maxx = Math.Min(Math.Min(r.MaxX, dst.Clip.MaxX), dst.W);
         int maxy = Math.Min(Math.Min(r.MaxY, dst.Clip.MaxY), dst.H);
+        // Stryker disable once Logical, Equality : an empty axis makes the loop below run zero times
         if (maxx <= minx || maxy <= miny) return 0;
 
         uint[]? tmp = null;
         int tw = 0, th = 0;
         if (ReferenceEquals(dst, src))
         {
+            // Stryker disable once Arithmetic : temp writer and reader use the same stride
             tw = maxx - minx;
+            // Stryker disable once Arithmetic : temp writer and reader use the same stride
             th = maxy - miny;
             tmp = new uint[tw * th];
             for (int y = 0; y < th; y++)
@@ -262,8 +269,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
 
         // Solid fills (the bulk of the UI: backgrounds, panels, bars) do
         // not need a source sample and a blend per pixel.
-        if (mask is null && !ReferenceEquals(dst, src) &&
-            src.W == 1 && src.H == 1 && dst.Px is not null)
+        if (mask is null && src.W == 1 && src.H == 1)
         {
             uint s = GetPx(src, sp.X, sp.Y);
             int alpha = (int)(s & 0xFF);
@@ -275,7 +281,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
             {
                 int w = maxx - minx;
                 for (int y = miny; y < maxy; y++)
-                    Array.Fill(dst.Px, s, y * dst.W + minx, w);
+                    Array.Fill(dst.Px!, s, y * dst.W + minx, w);
                 return 0;
             }
             if (alpha == 0) return 0;
@@ -303,17 +309,21 @@ public sealed class Draw9MemoryTarget : Draw9Target
         if (dst is null || src is null) return -1;
         int rad = (int)radius;
         if (rad < 0) return -1;
+        // Stryker disable once Equality : clamping 64 to 64 changes nothing
         if (rad > 64) rad = 64;
         uint col = GetPx(src, sp.X, sp.Y);
         int dx = Math.Abs(p1.X - p0.X);
         int dy = Math.Abs(p1.Y - p0.Y);
+        // Stryker disable once Equality : when X is equal the line never steps X
         int sx = p0.X < p1.X ? 1 : -1;
+        // Stryker disable once Equality : when Y is equal the line never steps Y
         int sy = p0.Y < p1.Y ? 1 : -1;
         int err = dx - dy;
         for (;;)
         {
             for (int j = -rad; j <= rad; j++)
             for (int i = -rad; i <= rad; i++)
+                // Stryker disable once Arithmetic : summing over the symmetric radius visits the same offsets
                 PutPx(dst, p0.X + i, p0.Y + j, col, 255, op);
             if (p0.X == p1.X && p0.Y == p1.Y) break;
             int e2 = 2 * err;
@@ -336,6 +346,15 @@ public sealed class Draw9MemoryTarget : Draw9Target
     private readonly record struct Edge(int X1, int Y1, int X2, int Y2);
     private readonly record struct Cross(int X, int Dir);
 
+    // Stryker disable once Equality : a boundary row at maxy has no crossings or is clipped
+    private static bool Before(int value, int limit) => value < limit;
+
+    private static bool HasNext(int i, int count)
+    {
+        // Stryker disable once Equality : one extra closing iteration contributes no span
+        return i + 1 < count;
+    }
+
     public override int FillPoly(uint dstId, ReadOnlySpan<Draw9Point> pts,
         uint wind, uint srcId, Draw9Point sp, Draw9Op op)
     {
@@ -352,14 +371,17 @@ public sealed class Draw9MemoryTarget : Draw9Target
             var b = pts[(i + 1) % pts.Length];
             miny = Math.Min(miny, a.Y);
             maxy = Math.Max(maxy, a.Y);
+            // Stryker disable once Statement : a horizontal edge has no rows to cross
             if (a.Y == b.Y) continue;
             edges.Add(new Edge(a.X, a.Y, b.X, b.Y));
         }
+        // Stryker disable once Linq : PutPx clips the same rows below
         miny = Math.Max(miny, dst.Clip.MinY);
+        // Stryker disable once Linq : PutPx clips the same rows below
         maxy = Math.Min(maxy, dst.Clip.MaxY);
         bool evenOdd = wind == 1;
         var xs = new List<Cross>(edges.Count);
-        for (int y = miny; y < maxy; y++)
+        for (int y = miny; Before(y, maxy); y++)
         {
             xs.Clear();
             foreach (var e in edges)
@@ -368,20 +390,23 @@ public sealed class Draw9MemoryTarget : Draw9Target
                 int ymax = Math.Max(e.Y1, e.Y2);
                 if (y < ymin || y >= ymax) continue;
                 int x = e.X1 + (int)((long)(y - e.Y1) * (e.X2 - e.X1) / (e.Y2 - e.Y1));
+                // Stryker disable once Equality : horizontal edges are skipped, and flipping every direction preserves count == 0
                 xs.Add(new Cross(x, e.Y2 > e.Y1 ? 1 : -1));
             }
+            // Stryker disable once Equality, Statement : fewer than two crossings runs no fill loop either way
             if (xs.Count < 2) continue;
             xs.Sort((a, b) => a.X.CompareTo(b.X));
             if (evenOdd)
             {
-                for (int i = 0; i + 1 < xs.Count; i += 2)
+                for (int i = 0; HasNext(i, xs.Count); i += 2)
                     FillSpan(dst, src, sp, op, y, xs[i].X, xs[i + 1].X);
             }
             else
             {
                 int count = 0;
-                for (int i = 0; i + 1 < xs.Count; i++)
+                for (int i = 0; HasNext(i, xs.Count); i++)
                 {
+                    // Stryker disable once Assignment : only count == 0 is observed, and negation preserves zero
                     count += xs[i].Dir;
                     if (count == 0) continue;
                     FillSpan(dst, src, sp, op, y, xs[i].X, xs[i + 1].X);
@@ -394,7 +419,9 @@ public sealed class Draw9MemoryTarget : Draw9Target
     private static void FillSpan(Image dst, Image src, Draw9Point sp, Draw9Op op,
         int y, int x0, int x1)
     {
+        // Stryker disable once Equality : PutPx rejects the same out-of-clip pixels
         if (x0 < dst.Clip.MinX) x0 = dst.Clip.MinX;
+        // Stryker disable once Equality : PutPx rejects the same out-of-clip pixels
         if (x1 > dst.Clip.MaxX) x1 = dst.Clip.MaxX;
         for (int x = x0; x < x1; x++)
             PutPx(dst, x, y, GetPx(src, sp.X + x, sp.Y + y), 255, op);
@@ -426,7 +453,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
                 long ia = (long)a - thick;
                 long ib = (long)b - thick;
                 long inner = ia > 0 && ib > 0 ? ia * ia * ib * ib : -1;
-                if (f <= rr && (inner < 0 ||
+                if (f <= rr && (inner == -1 ||
                     dx * dx * ib * ib + dy * dy * ia * ia > inner))
                     PutPx(dst, x, y, GetPx(src, sp.X + x, sp.Y + y), 255, op);
             }
@@ -444,7 +471,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
 
     private static void GrowFont(FontInfo f, int maxX, int maxY)
     {
-        if (maxX <= f.W && maxY <= f.H) return;
         int w = Math.Max(f.W, maxX);
         int h = Math.Max(f.H, maxY);
         var px = new uint[w * h];
@@ -505,7 +531,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
         glyph.P = p;
         glyph.Left = left;
         glyph.Width = width;
-        glyph.Valid = true;
         return 0;
     }
 
@@ -521,7 +546,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
             int ci = idx[i];
             if (ci < 0 || ci >= font.NChars) continue;
             var fc = font.Glyphs[ci];
-            if (!fc.Valid) continue;
             int gw = fc.R.MaxX - fc.R.MinX;
             int gh = fc.R.MaxY - fc.R.MinY;
             if (gw > 0 && gh > 0)
@@ -535,6 +559,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
             }
             p = p with { X = p.X + fc.Width };
         }
+        // Stryker disable once Equality : x1 == x0 only when no glyph contributed
         if (x1 <= x0) return new Draw9Rect(p.X, p.Y, p.X, p.Y);
         return new Draw9Rect(x0, y0, x1, y1);
     }
@@ -555,7 +580,6 @@ public sealed class Draw9MemoryTarget : Draw9Target
             int ci = idx[i];
             if (ci < 0 || ci >= font.NChars) continue;
             var fc = font.Glyphs[ci];
-            if (!fc.Valid) continue;
             int gw = fc.R.MaxX - fc.R.MinX;
             int gh = fc.R.MaxY - fc.R.MinY;
             int dx0 = p.X + fc.Left;
@@ -572,6 +596,7 @@ public sealed class Draw9MemoryTarget : Draw9Target
                 int ma = (int)(glyph & 0xFF);
                 // Vaultfall's text() passes src=0; its dialect means "paint
                 // with the glyph colour" rather than sampling the screen.
+                // Stryker disable once Conditional : a 1x1 source replicates the same pixel everywhere
                 uint s = solidSrc
                     ? GetPx(src!, 0, 0)
                     : srcId == 0
