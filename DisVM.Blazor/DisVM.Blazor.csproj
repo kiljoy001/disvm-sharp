@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>DisVM.Blazor</PackageId>
-    <Version>0.1.4</Version>
+    <Version>0.1.5</Version>
     <Authors>Scott J. Guyton</Authors>
     <Description>Blazor canvas display host for the DisVM Draw surface.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

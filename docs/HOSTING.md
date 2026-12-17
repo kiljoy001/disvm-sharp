@@ -1,7 +1,7 @@
 # Hosting DisVM under a kernel
 
-Status: H1 to H4 implemented and tested (`DisVM.Tests/HostingTests.cs`) for Fog's Dis slice 1.
-H5 onward are listed under Later.
+Status: H1 to H7 and H10 implemented and tested (`DisVM.Tests/HostingTests.cs`) for Fog's
+Dis slices 1 and 2 and Fog's `load` through the namespace. The rest are listed under Later.
 
 A kernel host runs Dis the way Inferno's emu does: the VM runs the bytecode and the host supplies
 `$Sys`. Fog is that host (Fog's `docs/specifications/fog-v1-profiles/Dis.md`, "What disvm-sharp
@@ -150,6 +150,52 @@ top-level pointer item). Neither produces a false Bits32 on any 64-bit fixture.
 `DisModule.Load(byte[] image, string source)` detects the size and then loads the image
 with `Load(image, size, source)`.
 
+## H7. A module source
+
+`DisVm.ModuleSource` (`Func<string, Task<byte[]>>?`, default null) lets the host supply the bytes
+of every module a program loads by path, as Inferno's `readmod` reads them with `kopen` through
+the loading Prog's namespace. A kernel host sets it so that `load` can reach only what the
+program's namespace holds. With no source, `load` reads `ModuleRoot` or the host's disk as
+before, which only the standalone hosts rely on.
+
+With a source set:
+
+* H7.1 `load` of a path that is not a registered native module or a module the host registered
+  calls the source once with that path, exactly as the program wrote it, and parks the Prog until
+  the source's task completes, as `BlockCurrentOn` parks a native. `ModuleRoot` and the host's
+  disk are never read.
+* H7.2 The bytes are parsed in the VM's word size and linked against the loading module's
+  imports as any loaded module is; `load` gives a new module reference to it.
+* H7.3 A load that cannot be completed returns nil and sets `LastError`, and the Prog goes on,
+  as Inferno's `load` returns nil and sets the error string:
+
+  | Why | `LastError` |
+  | --- | --- |
+  | the source throws, or its task fails | the exception's message |
+  | the source's task is cancelled | `load cancelled` |
+  | the bytes cannot be parsed as a Dis module in the VM's word size | the parse error's message |
+  | an import the module does not export | `link failed fn M->f() not implemented` |
+  | an import whose signature differs | `link typecheck M->f() exported/imported` |
+  | an export whose frame type the module lacks | `link f has no frame type` |
+
+  The variable `load` assigns holds nil afterwards even when it held a module before.
+
+  `M` is the loaded module's declared name, `f` the import's, and the signatures are lowercase
+  hex without a prefix, as `link.c`'s `linkm` prints them.
+* H7.4 A `$` name that is not a registered native module is not given to the source: `load`
+  returns nil with `LastError` `module not built-in`, as `readmod` does.
+* H7.5 Nothing the source returns is kept by path: every `load` asks the source again, because
+  the same path can name a different file, or no file, in another Prog's namespace.
+* H7.6 A kill while a load is parked ends the run as H1 says, and the load's completion never
+  runs.
+
+Loading a native module is unchanged by H7: an import a native does not export still ends the
+run with `not implemented in DisVM v1`.
+
+Test: `fixtures/sys/loadtest.b` and `greet.b`, compiled by purgatorio's 32-bit and
+purgatorio-64's 64-bit `limbo`, on a host `$Sys` with a source, one test per requirement in both
+word sizes.
+
 ## Later
 
 Each comes with the Fog slice that first needs it (Fog's Dis.md, items 2 to 6):
@@ -157,8 +203,6 @@ Each comes with the Fog slice that first needs it (Fog's Dis.md, items 2 to 6):
 * H5. A per-Prog host slot, given to a spawned Prog from the spawning one (Fog slice 3), and the
   error string kept per Prog with it.
 * H6. A Prog id source the host supplies (Fog slice 3).
-* H7. A module source: `load` asks the host for a module's bytes by path and parks the Prog
-  while the host reads them (Fog slice 4).
 * H8. An FD finalizer: the host is told when a `ref FD` becomes unreachable (Fog slice 4).
 * H9. Marshaling helpers for lists, tuples and `Sys->Dir` (Fog slice 2).
 

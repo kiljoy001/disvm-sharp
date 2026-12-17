@@ -10,7 +10,7 @@ namespace DisVM;
 /// Frames and module data are byte arrays because Dis operands are byte
 /// offsets. Pointer slots hold pointer-sized heap handles; -1 is H.
 /// </summary>
-public sealed class DisVm
+public sealed partial class DisVm
 {
     private const int Nreg = 5; // REGLINK, REGFRAME, REGMOD, REGTYPE, REGRET (isa.h:219-224)
 
@@ -127,6 +127,14 @@ public sealed class DisVm
     /// is loaded by an absolute path such as /dis/lib/bufio.dis.
     /// </summary>
     public string? ModuleRoot { get; set; }
+
+    /// <summary>
+    /// The host's module source (docs/HOSTING.md H7): with it set, <c>load</c> of a path that is
+    /// neither a registered native nor a registered module asks it for the module's bytes and
+    /// parks the Prog until the task completes; <see cref="ModuleRoot"/> and the host's disk are
+    /// never read, and a load that cannot complete gives nil and sets <see cref="LastError"/>.
+    /// </summary>
+    public Func<string, Task<byte[]>>? ModuleSource { get; set; }
 
     internal P9Mount? FindMount(string path)
         => _mounts.FirstOrDefault(m => m.Under(path));
@@ -1038,6 +1046,11 @@ public sealed class DisVm
         ModuleInstance instance;
         if (!_natives.TryGetValue(name, out var native) && name.StartsWith('$'))
             _natives.TryGetValue(name[1..], out native);
+        if (native is null && ModuleSource is { } source && !_modules.ContainsKey(name))
+        {
+            LoadFromSource(source, name, ldt, Destination(inst));
+            return;
+        }
         if (native is not null)
         {
             var links = new List<ModuleLink>();

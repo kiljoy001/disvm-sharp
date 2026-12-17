@@ -483,4 +483,231 @@ public class HostingTests
         Assert.True(r.ExitCode == 0, r.ExitMessage);
         Assert.Equal("hello fog\n", System.Text.Encoding.UTF8.GetString(output.ToArray()));
     }
+
+    // ---------- H7: a module source ----------
+
+    private static string Bits(WordSize ws) => ws == WordSize.Bits64 ? "64" : "32";
+
+    private static string SysPath(string name) => Path.Combine(FixtureRoot, "sys", name);
+
+    private static byte[] Greet(WordSize ws) => File.ReadAllBytes(SysPath($"greet{Bits(ws)}.dis"));
+
+    private static DisModule LoadTest(WordSize ws) => DisModule.Load(SysPath($"loadtest{Bits(ws)}.dis"), ws);
+
+    // The host's module source: records every path it is asked for and answers with Reply's task.
+    private sealed class Source
+    {
+        public readonly List<string> Asked = [];
+        public readonly ManualResetEventSlim WasAsked = new();
+        public Func<string, Task<byte[]>> Reply = _ => Task.FromException<byte[]>(new IOException("no reply"));
+
+        public Task<byte[]> Read(string path)
+        {
+            lock (Asked) Asked.Add(path);
+            WasAsked.Set();
+            return Reply(path);
+        }
+    }
+
+    private static DisVm SourceVm(WordSize ws, Source source, TextWriter output)
+    {
+        var vm = new DisVm(ws) { ModuleSource = source.Read };
+        vm.RegisterNativeModule(HostSys(output));
+        return vm;
+    }
+
+    // Runs loadtest with argv's (type, path) pairs on a VM whose module source is `source`.
+    private static string RunLoadTest(WordSize ws, Source source, params string[] pairs)
+    {
+        var output = new StringWriter();
+        var r = SourceVm(ws, source, output).Run(LoadTest(ws), 1_000_000, ["loadtest", .. pairs]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        return output.ToString();
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_1_H7_2_LoadAsksTheSourceForThePathAndRunsWhatItGives(WordSize ws)
+    {
+        var source = new Source { Reply = _ => Task.FromResult(Greet(ws)) };
+        Assert.Equal("hello from greet\n", RunLoadTest(ws, source, "greet", "/dis/lib/greet.dis"));
+        Assert.Equal(["/dis/lib/greet.dis"], source.Asked);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_1_WithASourceNeitherModuleRootNorTheHostsDiskIsRead(WordSize ws)
+    {
+        // Both paths name the real greet fixture on the host, one under ModuleRoot and one whole;
+        // the source has neither, so both loads fail.
+        string file = $"greet{Bits(ws)}.dis";
+        var source = new Source { Reply = path => Task.FromException<byte[]>(new IOException($"'{path}' file does not exist")) };
+        var output = new StringWriter();
+        var vm = SourceVm(ws, source, output);
+        vm.ModuleRoot = Path.Combine(FixtureRoot, "sys");
+        var r = vm.Run(LoadTest(ws), 1_000_000, ["loadtest", "greet", "/" + file, "greet", SysPath(file)]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal($"nil: '/{file}' file does not exist\nnil: '{SysPath(file)}' file does not exist\n", output.ToString());
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_1_AModuleTheHostRegisteredIsNotAskedOfTheSource(WordSize ws)
+    {
+        var source = new Source();
+        var output = new StringWriter();
+        var vm = SourceVm(ws, source, output);
+        vm.RegisterModule("/dis/lib/greet.dis", DisModule.Load(Greet(ws), ws, "greet"));
+        var r = vm.Run(LoadTest(ws), 1_000_000, ["loadtest", "greet", "/dis/lib/greet.dis"]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal("hello from greet\n", output.ToString());
+        Assert.Empty(source.Asked);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H7_1_ALoadParksItsProgUntilTheSourcesTaskCompletes(WordSize ws, bool async)
+    {
+        var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new Source { Reply = _ => reply.Task };
+        var output = new StringWriter();
+        var vm = SourceVm(ws, source, output);
+        var run = Start(vm, LoadTest(ws), async, ["loadtest", "greet", "/dis/lib/greet.dis"]);
+        Assert.True(source.WasAsked.Wait(TimeSpan.FromSeconds(30)));
+        Assert.False(run.IsCompleted);
+        Assert.Equal("", output.ToString());
+        reply.SetResult(Greet(ws));
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal("hello from greet\n", output.ToString());
+    }
+
+    private static Task<DisExecutionResult> Start(DisVm vm, DisModule m, bool async, string[] args)
+        => async ? Task.Run(() => vm.RunAsync(m, long.MaxValue, args)) : Task.Run(() => vm.Run(m, long.MaxValue, args));
+
+    // The signatures the typed load disagrees on: greet's export, then loadtest's Typed import.
+    private static (int Exported, int Imported) TypedSignatures(WordSize ws)
+    {
+        int exported = DisModule.Load(Greet(ws), ws, "greet").ExternalLinks.Single(l => l.Name == "greet").Signature;
+        int imported = LoadTest(ws).LinkageDescriptors
+            .SelectMany(d => d.Imports)
+            .Single(i => i.Name == "greet" && i.Signature != exported).Signature;
+        return (exported, imported);
+    }
+
+    private static string ParseError(byte[] image, WordSize ws)
+        => Assert.ThrowsAny<Exception>(() => DisModule.Load(image, ws, "/bad")).Message;
+
+    [Theory]
+    [InlineData(WordSize.Bits32, "fails")]
+    [InlineData(WordSize.Bits64, "fails")]
+    [InlineData(WordSize.Bits64, "throws")]
+    [InlineData(WordSize.Bits32, "garbage")]
+    [InlineData(WordSize.Bits64, "garbage")]
+    [InlineData(WordSize.Bits32, "badinit")]
+    [InlineData(WordSize.Bits64, "badinit")]
+    [InlineData(WordSize.Bits64, "cancelled")]
+    [InlineData(WordSize.Bits32, "noframe")]
+    [InlineData(WordSize.Bits64, "noframe")]
+    [InlineData(WordSize.Bits32, "nope")]
+    [InlineData(WordSize.Bits64, "nope")]
+    [InlineData(WordSize.Bits32, "typed")]
+    [InlineData(WordSize.Bits64, "typed")]
+    public void H7_3_ALoadThatCannotCompleteGivesNilAndTheErrorAndTheProgGoesOn(WordSize ws, string why)
+    {
+        byte[] garbage = "not a dis module"u8.ToArray();
+        // Found by ModuleSourcePropertyTests: greet's header with its module data size zeroed
+        // parses, but its data initialisers then lie outside the module data.
+        byte[] badinit = Greet(ws);
+        badinit[9] = 0;
+        // greet's header with its type count zeroed: greet's export names a descriptor it lacks.
+        byte[] noframe = Greet(ws);
+        noframe[25] = 0;
+        var (exported, imported) = TypedSignatures(ws);
+        var source = new Source
+        {
+            Reply = path => path == "/ok" ? Task.FromResult(Greet(ws)) : why switch
+            {
+                "fails" => Task.FromException<byte[]>(new IOException("permission denied")),
+                "throws" => throw new IOException("permission denied"),
+                "garbage" => Task.FromResult(garbage),
+                "badinit" => Task.FromResult(badinit),
+                "cancelled" => Task.FromCanceled<byte[]>(new CancellationToken(true)),
+                "noframe" => Task.FromResult(noframe),
+                _ => Task.FromResult(Greet(ws)),
+            },
+        };
+        string kind = why is "nope" or "typed" ? why : "greet";
+        string error = why switch
+        {
+            "fails" or "throws" => "permission denied",
+            "garbage" => ParseError(garbage, ws),
+            "badinit" => "module data initialiser out of range",
+            "cancelled" => "load cancelled",
+            "noframe" => "link greet has no frame type",
+            "nope" => "link failed fn Greet->nope() not implemented",
+            _ => $"link typecheck Greet->greet() {exported:x}/{imported:x}",
+        };
+        Assert.Equal($"nil: {error}\nhello from greet\n", RunLoadTest(ws, source, kind, "/bad", "greet", "/ok"));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_3_AFailedLoadLeavesNilInAVariableThatHeldAModule(WordSize ws)
+    {
+        var source = new Source
+        {
+            Reply = path => path == "/ok" ? Task.FromResult(Greet(ws)) : Task.FromException<byte[]>(new IOException("gone")),
+        };
+        Assert.Equal("hello from greet\nnil: gone\n", RunLoadTest(ws, source, "kept", "/ok", "kept", "/bad"));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_4_AnUnknownDollarNameIsNotAskedOfTheSource(WordSize ws)
+    {
+        var source = new Source { Reply = _ => Task.FromResult(Greet(ws)) };
+        Assert.Equal("nil: module not built-in\n", RunLoadTest(ws, source, "greet", "$Greet"));
+        Assert.Empty(source.Asked);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H7_5_EveryLoadAsksTheSourceAgain(WordSize ws)
+    {
+        int asked = 0;
+        var source = new Source
+        {
+            Reply = _ => ++asked == 1 ? Task.FromResult(Greet(ws)) : Task.FromException<byte[]>(new IOException("gone")),
+        };
+        Assert.Equal("hello from greet\nnil: gone\n", RunLoadTest(ws, source, "greet", "/g", "greet", "/g"));
+        Assert.Equal(["/g", "/g"], source.Asked);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task H7_6_AKillWhileALoadIsParkedEndsTheRunAndTheLoadNeverCompletes(bool async)
+    {
+        var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new Source { Reply = _ => reply.Task };
+        var output = new StringWriter();
+        var vm = SourceVm(WordSize.Bits64, source, output);
+        var run = Start(vm, LoadTest(WordSize.Bits64), async, ["loadtest", "greet", "/dis/lib/greet.dis"]);
+        Assert.True(source.WasAsked.Wait(TimeSpan.FromSeconds(30)));
+        vm.Kill("killed");
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        reply.SetResult(Greet(WordSize.Bits64));
+        Assert.True(r.Killed);
+        Assert.Equal("killed", r.Status);
+        Assert.Equal("", output.ToString());
+    }
 }
