@@ -92,6 +92,33 @@ a slow reply parks only the calling Prog. Paths outside every mount use the sand
 draws: it opens `/dev/draw/new` and writes draw9 batches with plain `Sys` calls to a draw9
 device mounted at `/dev` (see [draw9-sharp](../draw9-sharp)).
 
+## Browser test page: jsvm in DisVM
+
+`DisVM.Web` is a Blazor WebAssembly page that runs the Limbo `jsbc` compiler and
+`jsvm` interpreter from the sibling `jsvm` tree inside disvm-sharp in the
+browser. It uses `SysMemoryNative` (an in-memory `$Sys`) and embeds the built
+`jsvm`/`jsbc` modules and `/lib/regexprops` + `/lib/tzdata` data as static
+assets, so no host filesystem or browser `eval` is used. The page can run a
+Node-style JavaScript program through jsvm, or Purgatorio CLI programs
+(`cat`, `echo`) directly on the VM.
+
+The `/9p` page runs the `js9p` 9P2000 server core in the browser, browsing and
+editing an in-memory tree through encoded 9P messages and showing the wire
+trace. `wwwroot/js9p.js` mirrors `jsvm/js9p/js9p.js`.
+
+The `/draw` page runs `Draw9.NineP`'s `/dev/draw` device inside the browser
+WASM host. A `NinePClient` opens `/draw/new`, walks to `/draw/<id>/data`, and
+writes draw9 batches over 9P; the rendered surface is presented to the canvas
+as damaged bands. Click the surface to write another batch, or animate it.
+
+```sh
+dotnet run --project DisVM.Web -c Release --urls http://127.0.0.1:5188
+```
+
+The embedded module/data assets under `DisVM.Web/wwwroot/jsvm/` can be
+refreshed from a sibling `jsvm` checkout with `jsvm/build.sh` and
+`purgatorio-64/dis/lib/daytime.dis`.
+
 ## Display
 
 * **Draw core** (`DisVM/Draw`): Inferno's Draw pixel model with no UI dependency: memory

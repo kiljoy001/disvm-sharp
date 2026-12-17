@@ -1,0 +1,22 @@
+@page "/9p"
+@page "/9p/index.html"
+@inject IJSRuntime JS
+
+<PageTitle>js9p file server</PageTitle>
+
+<main>
+    <nav class="top-nav">
+        <a href="/">jsvm in DisVM</a>
+        <a href="/9p" class="current">js9p file server</a>
+        <a href="/draw">draw9 canvas</a>
+    </nav>
+    <div id="js9p-root"></div>
+</main>
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await JS.InvokeVoidAsync("js9pSite.mount", "js9p-root");
+    }
+}

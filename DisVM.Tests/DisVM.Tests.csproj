@@ -25,6 +25,8 @@
     <None Include="fixtures/**/*.expected" CopyToOutputDirectory="PreserveNewest" />
     <None Include="fixtures/**/*.font" CopyToOutputDirectory="PreserveNewest" />
     <None Include="fixtures/fonts/ascii.6x10" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\DisVM.Web\wwwroot\jsvm\*.dis" Link="fixtures\jsvm\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\DisVM.Web\wwwroot\jsvm\lib\*" Link="fixtures\jsvm\lib\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

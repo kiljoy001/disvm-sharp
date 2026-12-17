@@ -107,7 +107,7 @@ public sealed class DisFd : DisHeapObject
 {
     internal DisFd(int fd, bool readable, bool writable,
         Stream? stream = null, TextWriter? writer = null, P9File? p9 = null,
-        DirectoryInfo? directory = null)
+        DirectoryInfo? directory = null, string? hostPath = null)
     {
         Fd = fd;
         Readable = readable;
@@ -116,6 +116,7 @@ public sealed class DisFd : DisHeapObject
         Writer = writer;
         P9 = p9;
         Directory = directory;
+        HostPath = hostPath;
         Data = new byte[8];
         BitConverter.TryWriteBytes(Data, (long)fd);
     }
@@ -129,6 +130,9 @@ public sealed class DisFd : DisHeapObject
 
     /// <summary>Host directory for a descriptor opened with Sys->open on a directory.</summary>
     public DirectoryInfo? Directory { get; }
+
+    /// <summary>Host path for a descriptor opened on a host file.</summary>
+    public string? HostPath { get; }
 
     /// <summary>Next entry for host directory reads.</summary>
     public long DirectoryOffset { get; set; }

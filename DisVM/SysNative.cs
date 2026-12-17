@@ -288,7 +288,7 @@ public static class SysNative
                 };
                 var fs = new FileStream(host, FileMode.Open, access, FileShare.ReadWrite);
                 if ((mode & OTRUNC) != 0 && fs.CanWrite) fs.SetLength(0);
-                var fd = vm.Heap.NewFd(_nextFd++, fs.CanRead, fs.CanWrite, stream: fs);
+                var fd = vm.Heap.NewFd(_nextFd++, fs.CanRead, fs.CanWrite, stream: fs, hostPath: host);
                 _fds[fd.Fd] = fd;
                 vm.SetReturnHandle(frame, fd.Handle);
                 vm.LastError = "";
@@ -326,7 +326,7 @@ public static class SysNative
                 }
                 var host = HostPath(path);
                 var fs = new FileStream(host, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite);
-                var fd = vm.Heap.NewFd(_nextFd++, true, true, stream: fs);
+                var fd = vm.Heap.NewFd(_nextFd++, true, true, stream: fs, hostPath: host);
                 _fds[fd.Fd] = fd;
                 vm.SetReturnHandle(frame, fd.Handle);
                 vm.LastError = "";
@@ -355,8 +355,8 @@ public static class SysNative
                 vm.BlockCurrentOn(task, () =>
                 {
                     var data = task.GetAwaiter().GetResult();
-                    int got = Math.Min(data.Length, a.Data.Length);
-                    Array.Copy(data, a.Data, got);
+                    int got = Math.Min(data.Length, a.Length);
+                    Array.Copy(data, 0, a.Data, a.Offset, got);
                     vm.SetReturnWord(frame, got);
                 });
                 return;
@@ -366,7 +366,7 @@ public static class SysNative
                 vm.SetReturnWord(frame, -1);
                 return;
             }
-            int gotHost = fd.Stream.Read(a.Data, 0, n);
+            int gotHost = fd.Stream.Read(a.Data, a.Offset, n);
             vm.SetReturnWord(frame, gotHost);
         }
 
@@ -381,7 +381,7 @@ public static class SysNative
             if (fd.P9 is { } p9)
             {
                 var chunk = new byte[n];
-                Array.Copy(a.Data, chunk, n);
+                Array.Copy(a.Data, a.Offset, chunk, 0, n);
                 var task = p9.WriteAsync(chunk);
                 vm.BlockCurrentOn(task, () =>
                 {
@@ -392,11 +392,11 @@ public static class SysNative
             }
             if (fd.Writer is not null)
             {
-                fd.Writer.Write(Encoding.UTF8.GetString(a.Data, 0, n));
+                fd.Writer.Write(Encoding.UTF8.GetString(a.Data, a.Offset, n));
             }
             else if (fd.Stream is not null)
             {
-                fd.Stream.Write(a.Data, 0, n);
+                fd.Stream.Write(a.Data, a.Offset, n);
                 fd.Stream.Flush();
             }
             vm.SetReturnWord(frame, n);
@@ -541,6 +541,7 @@ public static class SysNative
                 {
                     DisFd fd when fd.Directory is { } dir => FromHost(dir.FullName, dir, "."),
                     DisFd { P9: { } p9 } => FromP9(p9.Stat()),
+                    DisFd { HostPath: { } host } => FromHost(host, new FileInfo(host), Path.GetFileName(host)),
                     DisFd fd => FromHost($"/fd/{fd.Fd}", new FileInfo($"/proc/{Environment.ProcessId}/fd/{fd.Fd}"), $"/fd/{fd.Fd}"),
                     _ => StatPath(vm, vm.ReadArgString(frame, 0) ?? ""),
                 };
@@ -789,7 +790,7 @@ public static class SysNative
             if (n < 0 || n > a.Length) n = a.Length;
             long save = fd.Stream.CanSeek ? fd.Stream.Position : 0;
             if (fd.Stream.CanSeek) fd.Stream.Position = off;
-            int got = fd.Stream.Read(a.Data, 0, n);
+            int got = fd.Stream.Read(a.Data, a.Offset, n);
             if (fd.Stream.CanSeek) fd.Stream.Position = save;
             vm.SetReturnWord(frame, got);
         }
@@ -813,7 +814,7 @@ public static class SysNative
             if (n < 0 || n > a.Length) n = a.Length;
             long off = vm.ReadArgBig(frame, 3);
             var chunk = new byte[n];
-            Array.Copy(a.Data, chunk, n);
+            Array.Copy(a.Data, a.Offset, chunk, 0, n);
             if (fd.P9 is { } p9)
             {
                 var task = p9.Client.WriteAsync(p9.Fid, (ulong)Math.Max(0, off), chunk);
@@ -852,7 +853,7 @@ public static class SysNative
             if (n < 0 || n > a.Length) n = a.Length;
             if (fd.P9 is { } p9)
             {
-                var task = ReadnAsync(p9, a.Data, n);
+                var task = ReadnAsync(p9, a.Data, a.Offset, n);
                 vm.BlockCurrentOn(task, () =>
                 {
                     try { vm.SetReturnWord(frame, task.GetAwaiter().GetResult()); }
@@ -870,7 +871,7 @@ public static class SysNative
             int total = 0;
             while (total < n)
             {
-                int got = fd.Stream.Read(a.Data, total, n - total);
+                int got = fd.Stream.Read(a.Data, a.Offset + total, n - total);
                 if (got <= 0) break;
                 total += got;
             }
@@ -878,14 +879,14 @@ public static class SysNative
             vm.SetReturnWord(frame, total);
         }
 
-        private static async Task<int> ReadnAsync(P9File file, byte[] buffer, int count)
+        private static async Task<int> ReadnAsync(P9File file, byte[] buffer, int offset, int count)
         {
             int total = 0;
             while (total < count)
             {
                 byte[] data = await file.ReadAsync(count - total);
                 if (data.Length == 0) break;
-                Array.Copy(data, 0, buffer, total, data.Length);
+                Array.Copy(data, 0, buffer, offset + total, data.Length);
                 total += data.Length;
             }
 

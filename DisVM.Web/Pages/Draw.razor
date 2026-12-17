@@ -1,0 +1,414 @@
+@page "/draw"
+@page "/draw/index.html"
+@using Draw9
+@using Draw9.NineP
+@using NinePSharp.Client
+@using System.Text
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>draw9 over 9P</PageTitle>
+
+<main>
+    <nav class="top-nav">
+        <a href="/">jsvm in DisVM</a>
+        <a href="/9p">js9p file server</a>
+        <a href="/draw" class="current">draw9 canvas</a>
+    </nav>
+
+    <header>
+        <p class="eyebrow">draw9 · 9P2000 · WebAssembly</p>
+        <h1>draw9 over a 9P device, in the browser</h1>
+        <p class="lede">
+            This page runs the <code>/dev/draw</code> 9P file server in WebAssembly.
+            A <code>NinePClient</code> opens <code>/draw/new</code>, walks to
+            <code>/draw/&lt;id&gt;/data</code>, and writes draw9 command batches over
+            9P. The resulting surface is presented to the canvas as damaged bands.
+        </p>
+    </header>
+
+    <section class="bar">
+        <button class="run" @onclick="DrawStatic" disabled="@(!_ready)">Draw scene</button>
+        <button class="run" @onclick="ToggleAnimation" disabled="@(!_ready)">
+            @(_animating ? "Stop animation" : "Animate")
+        </button>
+        <button class="run" @onclick="ClearCanvas" disabled="@(!_ready)">Clear</button>
+        <span class="status @(_failed ? "bad" : "")">@_status</span>
+    </section>
+
+    <div class="draw-grid">
+        <div class="panel">
+            <div class="output-head">
+                <label>draw9 surface</label>
+                <span class="detail">
+                    @Width × @Height · @_drawCalls batches · last band @_lastDamage
+                </span>
+            </div>
+            <canvas id="draw9-canvas" class="draw-canvas"
+                    width="@Width" height="@Height"
+                    @onclick="OnCanvasClick"></canvas>
+            <p class="detail">
+                Click the surface to send another draw9 batch through
+                <code>/draw/@_drawId/data</code>.
+            </p>
+        </div>
+
+        <div class="panel">
+            <h2>9P device</h2>
+            <div class="stats">
+                <div class="stat"><span>9P requests</span><b>@_requests</b></div>
+                <div class="stat"><span>9P replies</span><b>@_replies</b></div>
+                <div class="stat"><span>data writes</span><b>@_dataWrites</b></div>
+                <div class="stat"><span>draw9 batches</span><b>@_sessionCommands</b></div>
+                <div class="stat"><span>surface</span><b>@_geometry</b></div>
+                <div class="stat"><span>device session</span><b>@_drawId</b></div>
+            </div>
+            <p class="detail">
+                @_deviceTrace
+            </p>
+            <pre id="draw-trace" class="file-view draw-trace">@string.Join("\n", _trace)</pre>
+        </div>
+    </div>
+</main>
+
+@code {
+    private const int Width = 480;
+    private const int Height = 270;
+    private const uint NoFid = 0xffffffff;
+
+    private NinePClient? _client;
+    private NinePFileServer? _server;
+    private Stream? _clientStream;
+    private Stream? _serverStream;
+    private Draw9Device? _device;
+    private Draw9Session? _session;
+    private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _animCts;
+    private Task? _serverTask;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly List<string> _trace = [];
+    private uint _rootFid;
+    private uint _newFid;
+    private uint _dataFid;
+    private uint _drawId;
+    private string _geometry = "";
+    private string _deviceTrace = "";
+    private string _lastDamage = "—";
+    private string _status = "Starting draw9 9P device...";
+    private bool _ready;
+    private bool _failed;
+    private bool _animating;
+    private bool _initStarted;
+    private int _requests;
+    private int _replies;
+    private int _drawCalls;
+    private int _clickCount;
+    private long _dataWrites;
+    private long _sessionCommands;
+    private double _phase;
+    private uint[]? _lastPixels;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initStarted) return;
+        _initStarted = true;
+        await InitializeAsync();
+    }
+
+    private static Draw9Rect R(int x, int y, int w, int h) => new(x, y, x + w, y + h);
+    private static Draw9Point P(int x, int y) => new(x, y);
+
+    private async Task WalkAsync(uint from, uint to, params string[] names)
+    {
+        var walk = await _client!.WalkAsync(from, to, names);
+        if (walk.Wqid.Length != names.Length)
+            throw new InvalidOperationException("walk failed: " + string.Join('/', names));
+    }
+
+    private async Task InitializeAsync()
+    {
+        try
+        {
+            _cts = new CancellationTokenSource();
+            _device = new Draw9Device(Width, Height);
+            var pair = DuplexPipeStream.CreatePair();
+            _clientStream = pair.Client;
+            _serverStream = pair.Server;
+            _server = new NinePFileServer(_serverStream, _device.Root, 1 << 20,
+                _ => { _requests++; },
+                _ => { _replies++; });
+            _serverTask = _server.RunAsync(_cts.Token);
+            _client = new NinePClient(_clientStream);
+
+            await _client.VersionAsync(65536, "9P2000");
+            _trace.Add("Tversion msize=65536 version=9P2000");
+            _rootFid = _client.GetNextFid();
+            await _client.AttachAsync(_rootFid, NoFid, "glenda", "/");
+            _trace.Add("Tattach fid=" + _rootFid + " /");
+
+            _newFid = _client.GetNextFid();
+            await WalkAsync(_rootFid, _newFid, "draw", "new");
+            await _client.OpenAsync(_newFid, 0);
+            var geometry = await _client.ReadAsync(_newFid, 0, 128);
+            string text = Encoding.UTF8.GetString(geometry.Data.Span).Trim();
+            var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 8 || !uint.TryParse(tokens[0], out _drawId))
+                throw new InvalidOperationException("bad draw geometry: " + text);
+            _geometry = tokens[6] + "×" + tokens[7];
+            if (!_device.Sessions.TryGetValue(_drawId, out _session))
+                throw new InvalidOperationException("draw session " + _drawId + " not found");
+            _trace.Add("Tread /draw/new -> " + text);
+
+            _dataFid = _client.GetNextFid();
+            await WalkAsync(_rootFid, _dataFid, "draw", _drawId.ToString(), "data");
+            await _client.OpenAsync(_dataFid, 1);
+            _trace.Add("Topen /draw/" + _drawId + "/data mode=OWRITE");
+
+            await SendBatchAsync(SetupBatch(), "palette alloc");
+            _ready = true;
+            _failed = false;
+            _status = "draw9 9P device ready";
+            await DrawStatic();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception e)
+        {
+            _failed = true;
+            _status = "draw9 init failed: " + e.Message;
+            _trace.Add("error: " + e.Message);
+        }
+    }
+
+    private static Draw9Buffer SetupBatch()
+    {
+        uint[] colors =
+        [
+            0x0B1420FFu, // 1 background
+            0x162A3AFFu, // 2 top bar
+            0x35D6E6FFu, // 3 cyan
+            0x48E08AFFu, // 4 green
+            0xFFD35AFFu, // 5 yellow
+            0xFF5C6CFFu, // 6 red
+            0xB07CFFFFu, // 7 violet
+            0xF4F7FAFFu, // 8 white
+        ];
+        var b = new Draw9Buffer();
+        for (int i = 0; i < colors.Length; i++)
+        {
+            uint id = (uint)(i + 1);
+            Draw9Codec.EncodeAlloc(b, id, 0, 0, Draw9Constants.RGBA32, 1,
+                R(0, 0, 1, 1), R(0, 0, 1, 1), colors[i]);
+        }
+        return b;
+    }
+
+    private static Draw9Buffer FrameBatch(double t)
+    {
+        var b = new Draw9Buffer();
+        // background
+        Draw9Codec.EncodeDraw(b, 0, 1, 0, R(0, 0, Width, Height), P(0, 0), P(0, 0));
+        // header band
+        Draw9Codec.EncodeDraw(b, 0, 2, 0, R(0, 0, Width, 42), P(0, 0), P(0, 0));
+        // three colour blocks
+        Draw9Codec.EncodeDraw(b, 0, 3, 0, R(24, 64, 120, 54), P(0, 0), P(0, 0));
+        Draw9Codec.EncodeDraw(b, 0, 4, 0, R(160, 64, 120, 54), P(0, 0), P(0, 0));
+        Draw9Codec.EncodeDraw(b, 0, 5, 0, R(296, 64, 160, 54), P(0, 0), P(0, 0));
+        // moving ellipse and orbit line
+        int cx = (int)(Width * 0.50 + Math.Cos(t) * 140.0);
+        int cy = (int)(Height * 0.56 + Math.Sin(t * 1.35) * 52.0);
+        int ox = (int)(Width * 0.50 + Math.Cos(t + Math.PI) * 140.0);
+        int oy = (int)(Height * 0.56 + Math.Sin((t + Math.PI) * 1.35) * 52.0);
+        Draw9Codec.EncodeLine(b, 0, P(cx, cy), P(ox, oy), 0, 0, 2, 7, P(0, 0));
+        Draw9Codec.EncodeEllipse(b, 0, 6, P(cx, cy), 26, 17, 0, P(0, 0), 0, 0);
+        // triangle
+        Draw9Codec.EncodeFillPoly(b, 0,
+            [P(58, 220), P(108, 160), P(158, 220)], 0, 3, P(0, 0));
+        // bar chart
+        for (int i = 0; i < 8; i++)
+        {
+            int h = 20 + (int)(34 * (0.5 + 0.5 * Math.Sin(t + i * 0.65)));
+            uint color = (uint)(3 + (i % 5));
+            Draw9Codec.EncodeDraw(b, 0, color, 0,
+                R(214 + i * 24, 232 - h, 16, h), P(0, 0), P(0, 0));
+        }
+        return b;
+    }
+
+    private static Draw9Buffer ClearBatch()
+    {
+        var b = new Draw9Buffer();
+        Draw9Codec.EncodeDraw(b, 0, 1, 0, R(0, 0, Width, Height), P(0, 0), P(0, 0));
+        return b;
+    }
+
+    private async Task SendBatchAsync(Draw9Buffer batch, string label)
+    {
+        if (_client is null) return;
+        await _gate.WaitAsync();
+        try
+        {
+            var bytes = batch.ToArray();
+            var write = await _client.WriteAsync(_dataFid, 0, bytes);
+            _drawCalls++;
+            _dataWrites = _device?.DataWrites ?? 0;
+            _sessionCommands = _session?.Commands ?? 0;
+            _trace.Add($"Twrite {bytes.Length}B {label} -> Rwrite {write.Count}B");
+            if (_trace.Count > 12) _trace.RemoveAt(0);
+            _deviceTrace = "device: " + _dataWrites + " writes, " +
+                (_device?.DataBytes ?? 0) + "B, failures " +
+                (_device?.ExecuteFailures ?? 0) +
+                (_device?.LastDataError is { Length: > 0 } err ? " (" + err + ")" : "");
+            await PresentFrameAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task PresentFrameAsync()
+    {
+        if (_session is null) return;
+        var px = _session.Snapshot(out int w, out int h);
+        if (px is null || w <= 0 || h <= 0) return;
+        int x0 = 0, y0 = 0, x1 = w, y1 = h;
+        if (_lastPixels is not null && _lastPixels.Length == px.Length)
+        {
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int at = y * w + x;
+                if (px[at] == _lastPixels[at]) continue;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x + 1 > maxX) maxX = x + 1;
+                if (y + 1 > maxY) maxY = y + 1;
+            }
+            if (maxX < 0) return;
+            (x0, y0, x1, y1) = (minX, minY, maxX, maxY);
+        }
+        _lastPixels = (uint[])px.Clone();
+        int bw = x1 - x0, bh = y1 - y0;
+        var rgba = new byte[bw * bh * 4];
+        int o = 0;
+        for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+        {
+            uint c = px[y * w + x];
+            rgba[o++] = (byte)(c >> 24);
+            rgba[o++] = (byte)(c >> 16);
+            rgba[o++] = (byte)(c >> 8);
+            rgba[o++] = (byte)c;
+        }
+        _lastDamage = bw + "×" + bh + " (" + rgba.Length + "B)";
+        await JS.InvokeVoidAsync("draw9demo.band", "draw9-canvas",
+            Convert.ToBase64String(rgba), x0, y0, bw, bh, w, h);
+    }
+
+    private async Task DrawStatic()
+    {
+        if (!_ready) return;
+        _phase = 0.4;
+        await SendBatchAsync(FrameBatch(_phase), "draw scene");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ClearCanvas()
+    {
+        if (!_ready) return;
+        if (_animating)
+        {
+            _animCts?.Cancel();
+            _animating = false;
+        }
+        _phase = 0;
+        await SendBatchAsync(ClearBatch(), "clear");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ToggleAnimation()
+    {
+        if (!_ready) return;
+        if (_animating)
+        {
+            _animCts?.Cancel();
+            _animating = false;
+            _status = "Animation paused";
+            return;
+        }
+        _animating = true;
+        _status = "Animating draw9 batches over 9P...";
+        _animCts = new CancellationTokenSource();
+        await AnimateLoopAsync(_animCts.Token);
+    }
+
+    private async Task AnimateLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(90, ct);
+                _phase += 0.14;
+                await SendBatchAsync(FrameBatch(_phase), "frame");
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            await InvokeAsync(() =>
+            {
+                _animating = false;
+                _failed = true;
+                _status = "animation error: " + e.Message;
+            });
+        }
+    }
+
+    private async Task OnCanvasClick(MouseEventArgs e)
+    {
+        if (!_ready) return;
+        var pt = await JS.InvokeAsync<int[]>("draw9demo.mapPoint",
+            "draw9-canvas", e.ClientX, e.ClientY);
+        int x = pt[0], y = pt[1];
+        if (x < 0 || y < 0 || x >= Width || y >= Height) return;
+        var b = new Draw9Buffer();
+        uint color = (uint)(3 + (_clickCount++ % 5));
+        Draw9Codec.EncodeDraw(b, 0, color, 0,
+            R(Math.Clamp(x - 7, 0, Width - 14), Math.Clamp(y - 7, 0, Height - 14), 14, 14),
+            P(0, 0), P(0, 0));
+        await SendBatchAsync(b, "click @" + x + "," + y);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _animCts?.Cancel();
+        _animCts?.Dispose();
+        try
+        {
+            if (_client is not null)
+            {
+                if (_dataFid != 0) await _client.ClunkAsync(_dataFid);
+                if (_newFid != 0) await _client.ClunkAsync(_newFid);
+                if (_rootFid != 0) await _client.ClunkAsync(_rootFid);
+            }
+        }
+        catch
+        {
+        }
+        _cts?.Cancel();
+        if (_serverTask is not null)
+        {
+            try { await _serverTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        _clientStream?.Dispose();
+        _serverStream?.Dispose();
+        _cts?.Dispose();
+        _gate.Dispose();
+    }
+}

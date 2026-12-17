@@ -15,6 +15,7 @@ public sealed class Draw9Scene
     public int MapW { get; private set; }
     public int MapH { get; private set; }
     public string[] MapRows { get; private set; } = [];
+    public string[] Party { get; private set; } = [];
     private int _mapRow;
     public string DropKind { get; private set; } = "";
     public string[] DropRows { get; private set; } = [];
@@ -55,6 +56,14 @@ public sealed class Draw9Scene
                     // A scene write starts with its kind line, so
                     // per-write drift state resets here.
                     _leaks.Clear();
+                    Party = [];
+                    break;
+                }
+
+                case "party" when p.Length >= 2:
+                {
+                    Party = p.Skip(1).Select(t => t.ToLowerInvariant()).ToArray();
+                    changed = true;
                     break;
                 }
 

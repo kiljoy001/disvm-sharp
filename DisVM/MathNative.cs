@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace DisVM;
 
 /// <summary>
@@ -72,7 +74,67 @@ public static class MathNative
         math.Export("norm1", 0x1629207e, (vm, frame) => vm.SetReturnReal(frame, Norm(vm, frame, 1)));
         math.Export("norm2", 0x1629207e, (vm, frame) => vm.SetReturnReal(frame, Norm(vm, frame, 2)));
         math.Export("iamax", unchecked((int)0xa5fc2e4d), Iamax);
+        const int Export = unchecked((int)0xd1fb0c8c);
+        const int ExportInt = 0x3f1d94ee;
+        math.Export("export_real32", Export, (vm, frame) => ExportReal(vm, frame, 4));
+        math.Export("import_real32", Export, (vm, frame) => ImportReal(vm, frame, 4));
+        math.Export("export_real", Export, (vm, frame) => ExportReal(vm, frame, 8));
+        math.Export("import_real", Export, (vm, frame) => ImportReal(vm, frame, 8));
+        math.Export("export_int", ExportInt, ExportIntArray);
+        math.Export("import_int", ExportInt, ImportIntArray);
         return math;
+    }
+
+    private static (DisArray Bytes, DisArray Values) ExportArgs(DisVm vm, DisFrame frame, int count)
+    {
+        if (vm.ReadArgRef(frame, 0) is not DisArray b || vm.ReadArgRef(frame, 1) is not DisArray x)
+            throw new DisRaiseException("invalid math argument");
+        if (b.Length != count * x.Length)
+            throw new DisRaiseException("invalid math argument");
+        return (b, x);
+    }
+
+    private static void ExportReal(DisVm vm, DisFrame frame, int count)
+    {
+        var (b, x) = ExportArgs(vm, frame, count);
+        for (int i = 0; i < x.Length; i++)
+        {
+            double value = vm.Layout.ReadReal(x.Data, x.Offset + i * 8);
+            int at = b.Offset + i * count;
+            if (count == 4)
+                BinaryPrimitives.WriteSingleBigEndian(b.Data.AsSpan(at, 4), (float)value);
+            else
+                BinaryPrimitives.WriteDoubleBigEndian(b.Data.AsSpan(at, 8), value);
+        }
+    }
+
+    private static void ImportReal(DisVm vm, DisFrame frame, int count)
+    {
+        var (b, x) = ExportArgs(vm, frame, count);
+        for (int i = 0; i < x.Length; i++)
+        {
+            int at = b.Offset + i * count;
+            double value = count == 4
+                ? BinaryPrimitives.ReadSingleBigEndian(b.Data.AsSpan(at, 4))
+                : BinaryPrimitives.ReadDoubleBigEndian(b.Data.AsSpan(at, 8));
+            vm.Layout.WriteReal(x.Data, x.Offset + i * 8, value);
+        }
+    }
+
+    private static void ExportIntArray(DisVm vm, DisFrame frame)
+    {
+        var (b, x) = ExportArgs(vm, frame, 4);
+        for (int i = 0; i < x.Length; i++)
+            BinaryPrimitives.WriteInt32BigEndian(b.Data.AsSpan(b.Offset + i * 4, 4),
+                vm.Layout.ReadWord(x.Data, x.Offset + i * vm.Layout.WordBytes));
+    }
+
+    private static void ImportIntArray(DisVm vm, DisFrame frame)
+    {
+        var (b, x) = ExportArgs(vm, frame, 4);
+        for (int i = 0; i < x.Length; i++)
+            vm.Layout.WriteWord(x.Data, x.Offset + i * vm.Layout.WordBytes,
+                BinaryPrimitives.ReadInt32BigEndian(b.Data.AsSpan(b.Offset + i * 4, 4)));
     }
 
     private static double Erf(double x)

@@ -1,0 +1,170 @@
+@page "/"
+@inject JsvmSandbox Sandbox
+
+<PageTitle>jsvm in DisVM</PageTitle>
+
+<main>
+    <nav class="top-nav">
+        <a href="/" class="current">jsvm in DisVM</a>
+        <a href="/9p">js9p file server</a>
+        <a href="/draw">draw9 canvas</a>
+    </nav>
+    <header>
+        <p class="eyebrow">disvm-sharp · WebAssembly</p>
+        <h1>Running jsvm inside DisVM, in a browser</h1>
+        <p class="lede">
+            This page hosts the C# DisVM compiled to WebAssembly. Inside it, the Limbo
+            <code>jsbc</code> compiler and <code>jsvm</code> interpreter from the jsvm tree
+            compile and run the program below. The script is executed by jsvm on DisVM,
+            not by the browser's JavaScript engine.
+        </p>
+    </header>
+
+    <section class="bar">
+        <label>
+            Program
+            <select @bind="_mode">
+                <option value="js">JavaScript via jsvm (Node-style demo)</option>
+                <option value="cat">Purgatorio CLI: cat /hello.txt</option>
+                <option value="echo">Purgatorio CLI: echo</option>
+            </select>
+        </label>
+        <button class="run" @onclick="RunNow" disabled="@_busy">@(_busy ? "Running..." : "Run in DisVM")</button>
+        <span class="status @(_ok == false ? "bad" : "")">@_status</span>
+    </section>
+
+    @if (_mode == "js")
+    {
+        <section class="editor">
+            <div class="editor-head">
+                <label for="source">JavaScript source</label>
+                <button class="link" @onclick="ResetExample" disabled="@_busy">Reset node-ish example</button>
+            </div>
+            <textarea id="source" @bind="_script" spellcheck="false" @bind:event="oninput"></textarea>
+        </section>
+    }
+    else if (_mode == "echo")
+    {
+        <section class="editor">
+            <label for="args">Arguments for <code>echo.dis</code></label>
+            <input id="args" @bind="_echoArgs" spellcheck="false" />
+        </section>
+    }
+    else
+    {
+        <section class="editor">
+            <p class="lede tight">
+                Runs the Purgatorio <code>cat.dis</code> executable on the in-memory
+                <code>/hello.txt</code> file. No host filesystem is touched.
+            </p>
+        </section>
+    }
+
+    <section class="output">
+        <div class="output-head">
+            <label>Output</label>
+            <span class="detail">@_detail</span>
+        </div>
+        <pre id="output">@_output</pre>
+    </section>
+
+    <footer>
+        <span>jsbc + jsvm are real Limbo <code>.dis</code> modules running under disvm-sharp in WASM.</span>
+    </footer>
+</main>
+
+@code {
+    private const string DefaultScript = """
+        'use strict';
+
+        // This runs in jsvm (Limbo JavaScript VM) inside disvm-sharp —
+        // not in the browser's own JavaScript engine.
+        function sieve(limit) {
+          const mark = new Uint8Array(limit + 1);
+          const primes = [];
+          for (let i = 2; i <= limit; i++) {
+            if (mark[i]) continue;
+            primes.push(i);
+            for (let j = i * i; j <= limit; j += i) mark[j] = 1;
+          }
+          return primes;
+        }
+
+        const primes = sieve(50);
+        console.log(`sieve(50): ${primes.length} primes, last=${primes[primes.length - 1]}`);
+        console.log('bigint:', (123456789012345678901234567890n * 3n).toString());
+        console.log('json:', JSON.stringify({ vm: 'jsvm', nested: [1, 2, { ok: true }] }));
+        console.log('regexp:', /(?<word>[a-z]+)-(\d+)/.exec('node-22').groups.word);
+
+        const order = [];
+        setTimeout(() => {
+          order.push('timer 20ms');
+          console.log('event loop:', order.join(' | '));
+        }, 20);
+        setTimeout(() => { order.push('timer 5ms'); }, 5);
+        Promise.resolve('microtask').then(v => order.push(v));
+        order.push('sync');
+        console.log('event loop armed');
+        """;
+
+    private string _mode = "js";
+    private string _script = DefaultScript;
+    private string _echoArgs = "hello from DisVM";
+    private string _output = "";
+    private string _detail = "";
+    private string _status = "Loading jsvm modules...";
+    private bool _busy;
+    private bool? _ok;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await Sandbox.PreloadAsync();
+            _status = "Ready · jsbc + jsvm loaded in WASM";
+            _ok = true;
+        }
+        catch (Exception e)
+        {
+            _status = "Asset load failed: " + e.Message;
+            _ok = false;
+        }
+    }
+
+    private void ResetExample() => _script = DefaultScript;
+
+    private async Task RunNow()
+    {
+        if (_busy) return;
+        _busy = true;
+        _ok = null;
+        _status = _mode == "js" ? "Compiling with jsbc and running jsvm..." : "Running Dis module...";
+        _output = "";
+        _detail = "";
+        StateHasChanged();
+        await Task.Yield();
+        try
+        {
+            SandboxResult result = _mode switch
+            {
+                "echo" => await Sandbox.RunDisAsync("echo", _echoArgs),
+                "cat" => await Sandbox.RunDisAsync("cat", "/hello.txt"),
+                _ => await Sandbox.RunJavaScriptAsync(_script),
+            };
+            _output = result.Output;
+            _detail = result.Detail;
+            _ok = result.Ok;
+            _status = result.Ok ? "Completed" : "Failed";
+        }
+        catch (Exception e)
+        {
+            _ok = false;
+            _status = "Failed";
+            _output = e.ToString();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
