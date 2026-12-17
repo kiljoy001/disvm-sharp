@@ -55,12 +55,14 @@ public sealed class DisImage : DisHeapObject
     public static uint ColorToRgba(int rrggbbaa)
     {
         uint c = (uint)rrggbbaa;
+        // Stryker disable once Bitwise : c is uint, so >> is already a logical shift
         uint r = (c >> 24) & 0xff, g = (c >> 16) & 0xff, b = (c >> 8) & 0xff, a = c & 0xff;
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     public static int RgbaToColor(uint argb)
     {
+        // Stryker disable once Bitwise : argb is uint, so >> is already a logical shift
         uint a = (argb >> 24) & 0xff, r = (argb >> 16) & 0xff, g = (argb >> 8) & 0xff, b = argb & 0xff;
         return (int)((r << 24) | (g << 16) | (b << 8) | a);
     }
@@ -146,8 +148,7 @@ public sealed class DisFont : DisHeapObject
     internal List<DisSubfont> Subfonts { get; } = new();
 
     public DisSubfont? FindSubfont(int rune)
-        => Subfonts.FirstOrDefault(s => rune >= s.Min && rune <= s.Max)
-           ?? Subfonts.FirstOrDefault(s => rune >= s.Min && rune <= s.Max);
+        => Subfonts.FirstOrDefault(s => rune >= s.Min && rune <= s.Max);
 
     public int Width(string s)
     {

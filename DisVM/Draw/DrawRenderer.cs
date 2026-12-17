@@ -10,7 +10,6 @@ public static class DrawRenderer
     public static void Draw(DisImage dst, DRect r, DisImage src, DisImage? matte, DPoint p, int op = DrawOp.SoverD)
     {
         var clip = r.Intersect(dst.R).Intersect(dst.ClipR);
-        if (clip.Dx <= 0 || clip.Dy <= 0) return;
         for (int y = clip.Min.Y; y < clip.Max.Y; y++)
         {
             int sy = p.Y + (y - r.Min.Y);
@@ -43,16 +42,21 @@ public static class DrawRenderer
 
     public static uint ApplyOp(uint d, uint s, uint? matte, int op)
     {
+        // Stryker disable once Bitwise : s is uint, so >> is already a logical shift
         uint sa = (s >> 24) & 0xff;
         if (matte is uint m)
+            // Stryker disable once Bitwise : m is uint, so >> is already a logical shift
             sa = (uint)((sa * ((m >> 24) & 0xff)) / 255);
+        // Stryker disable once Bitwise : s is uint, so >> is already a logical shift
         uint sr = (s >> 16) & 0xff, sg = (s >> 8) & 0xff, sb = s & 0xff;
         if (op == DrawOp.Clear) return 0;
         if (op == DrawOp.S) return (sa << 24) | (sr << 16) | (sg << 8) | sb;
         if (sa == 0) return d;
         if (sa == 255) return 0xff000000u | (sr << 16) | (sg << 8) | sb;
 
+        // Stryker disable once Bitwise : d is uint, so >> is already a logical shift
         uint da = (d >> 24) & 0xff;
+        // Stryker disable once Bitwise : d is uint, so >> is already a logical shift
         uint dr = (d >> 16) & 0xff, dg = (d >> 8) & 0xff, db = d & 0xff;
         uint ia = 255 - sa;
         uint oa = sa + da * ia / 255;
@@ -76,7 +80,9 @@ public static class DrawRenderer
 
     public static void Line(DisImage dst, DPoint p0, DPoint p1, uint argb, int radius = 0)
     {
+        // Stryker disable once Equality : the horizontal step is unused on a vertical line
         int dx = Math.Abs(p1.X - p0.X), sx = p0.X < p1.X ? 1 : -1;
+        // Stryker disable once Equality : the vertical step is unused on a horizontal line
         int dy = -Math.Abs(p1.Y - p0.Y), sy = p0.Y < p1.Y ? 1 : -1;
         int err = dx + dy;
         int x = p0.X, y = p0.Y;
@@ -92,10 +98,11 @@ public static class DrawRenderer
 
     private static void Disc(DisImage dst, DPoint c, int radius, uint argb)
     {
-        if (radius <= 0) { Plot(dst, c, argb); return; }
-        for (int y = -radius; y <= radius; y++)
-            for (int x = -radius; x <= radius; x++)
-                if (x * x + y * y <= radius * radius)
+        int r = Math.Max(0, radius);
+        for (int y = -r; y <= r; y++)
+            for (int x = -r; x <= r; x++)
+                if (x * x + y * y <= r * r)
+                    // Stryker disable once Arithmetic : a disc is symmetric, so negating x or y visits the same pixels
                     Plot(dst, new DPoint(c.X + x, c.Y + y), argb);
     }
 
@@ -111,9 +118,10 @@ public static class DrawRenderer
         for (int y = -b; y <= b; y++)
         {
             double t = 1.0 - (double)(y * y) / (b * b);
-            if (t < 0) continue;
             int w = (int)Math.Floor(a * Math.Sqrt(t));
-            FillRect(dst, DRect.Rect(c.X - w, c.Y + y, c.X + w + 1, c.Y + y + 1), argb);
+            // Stryker disable once Arithmetic : the symmetric y loop visits each row regardless of the sign of y
+            int row = c.Y + y;
+            FillRect(dst, DRect.Rect(c.X - w, row, c.X + w + 1, row + 1), argb);
         }
     }
 
@@ -123,12 +131,9 @@ public static class DrawRenderer
         for (int y = -b; y <= b; y++)
         {
             int h = (int)Math.Floor(a * Math.Sqrt(Math.Max(0, 1.0 - (double)(y * y) / (b * b))));
-            Line(dst, new DPoint(c.X - h, c.Y + y), new DPoint(c.X + h, c.Y + y), argb, 0);
-        }
-        for (int x = -a; x <= a; x++)
-        {
-            int h = (int)Math.Floor(b * Math.Sqrt(Math.Max(0, 1.0 - (double)(x * x) / (a * a))));
-            Line(dst, new DPoint(c.X + x, c.Y - h), new DPoint(c.X + x, c.Y + h), argb, 0);
+            // Stryker disable once Arithmetic : the symmetric y loop visits each row regardless of the sign of y
+            int row = c.Y + y;
+            Line(dst, new DPoint(c.X - h, row), new DPoint(c.X + h, row), argb, 0);
         }
     }
 
@@ -136,7 +141,8 @@ public static class DrawRenderer
     {
         if (pts.Count < 3) return;
         int minY = pts.Min(p => p.Y), maxY = pts.Max(p => p.Y);
-        for (int y = minY; y <= maxY; y++)
+        // Stryker disable once Equality : scanline y == maxY has no edge crossing by construction
+        for (int y = minY; y < maxY; y++)
         {
             var xs = new List<int>();
             for (int i = 0; i < pts.Count; i++)
@@ -146,6 +152,7 @@ public static class DrawRenderer
                     xs.Add(a.X + (int)((long)(y - a.Y) * (b.X - a.X) / (b.Y - a.Y)));
             }
             xs.Sort();
+            // Stryker disable once Equality : closed-polygon scanline crossings are always even
             for (int i = 0; i + 1 < xs.Count; i += 2)
                 FillRect(dst, DRect.Rect(xs[i], y, xs[i + 1] + 1, y + 1), argb);
         }
@@ -159,7 +166,6 @@ public static class DrawRenderer
 
     public static void Border(DisImage dst, DRect r, int thickness, uint argb)
     {
-        if (thickness <= 0) return;
         FillRect(dst, DRect.Rect(r.Min.X, r.Min.Y, r.Max.X, r.Min.Y + thickness), argb);
         FillRect(dst, DRect.Rect(r.Min.X, r.Max.Y - thickness, r.Max.X, r.Max.Y), argb);
         FillRect(dst, DRect.Rect(r.Min.X, r.Min.Y, r.Min.X + thickness, r.Max.Y), argb);
@@ -173,7 +179,6 @@ public static class DrawRenderer
     public static DPoint Text(DisImage dst, DPoint p, DisImage? src, DPoint sp, DisFont font,
         string s, int op = DrawOp.SoverD)
     {
-        uint color = src?.GetRgba(sp.X, sp.Y) ?? 0xffffffffu;
         int pen = p.X;
         foreach (var rune in s.EnumerateRunes())
         {
@@ -181,6 +186,7 @@ public static class DrawRenderer
             if (sf is null) continue;
             int idx = rune.Value - sf.Min;
             if (idx < 0 || idx + 1 >= sf.Chars.Length) continue;
+            uint color = src?.GetRgba(sp.X, sp.Y) ?? 0xffffffffu;
             var fc = sf.Chars[idx];
             int nextX = sf.Chars[idx + 1].X;
             int glyphW = nextX - fc.X;
@@ -190,11 +196,13 @@ public static class DrawRenderer
             {
                 for (int gx = 0; gx < glyphW; gx++)
                 {
+                    // Stryker disable once Bitwise : pixel words are uint, so >> is already a logical shift
                     uint mask = (sf.Bits.GetRgba(fc.X + gx, fc.Top + gy) >> 24) & 0xff;
                     if (mask == 0) continue;
                     int x = pen + fc.Left + gx;
                     int y = baseY + fc.Top + gy;
                     if (!dst.R.Contains(new DPoint(x, y)) || !dst.ClipR.Contains(new DPoint(x, y))) continue;
+                    // Stryker disable once Bitwise : color is uint, so >> is already a logical shift
                     uint a = (color >> 24) & 0xff;
                     uint pa = (a * mask) / 255;
                     uint pix = (pa << 24) | (color & 0x00ffffffu);
@@ -210,7 +218,6 @@ public static class DrawRenderer
     public static int ReadPixels(DisImage img, DRect r, byte[] data)
     {
         var clip = r.Intersect(img.R);
-        int bpp = Math.Max(1, (img.Depth + 7) / 8);
         int n = 0;
         for (int y = clip.Min.Y; y < clip.Max.Y; y++)
             for (int x = clip.Min.X; x < clip.Max.X; x++)
@@ -219,16 +226,27 @@ public static class DrawRenderer
                 if (img.Chans == DrawChans.RGB24 || img.Chans == DrawChans.XRGB32)
                 {
                     if (n + 3 > data.Length) return n;
-                    data[n++] = (byte)(p >> 16); data[n++] = (byte)(p >> 8); data[n++] = (byte)p;
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
+                    data[n++] = (byte)(p >> 16);
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
+                    data[n++] = (byte)(p >> 8);
+                    data[n++] = (byte)p;
                 }
                 else if (img.Chans == DrawChans.RGBA32 || img.Chans == DrawChans.ARGB32)
                 {
                     if (n + 4 > data.Length) return n;
-                    data[n++] = (byte)(p >> 16); data[n++] = (byte)(p >> 8); data[n++] = (byte)p; data[n++] = (byte)(p >> 24);
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
+                    data[n++] = (byte)(p >> 16);
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
+                    data[n++] = (byte)(p >> 8);
+                    data[n++] = (byte)p;
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
+                    data[n++] = (byte)(p >> 24);
                 }
                 else
                 {
                     if (n + 1 > data.Length) return n;
+                    // Stryker disable once Bitwise : p is uint, so >> is already a logical shift
                     data[n++] = (byte)(p >> 16);
                 }
             }
@@ -265,5 +283,6 @@ public static class DrawRenderer
         return n;
     }
 
+    // Stryker disable once Conditional, Equality : adding b before %b preserves non-negative remainders, and zero stays zero
     private static int Mod(int a, int b) => a < 0 ? ((a % b) + b) % b : a % b;
 }

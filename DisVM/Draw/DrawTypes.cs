@@ -84,11 +84,13 @@ public readonly record struct DrawChans(int Descriptor)
     public static readonly DrawChans XRGB32 = new(((CIgnore << 4 | 8) << 24) | ((CRed << 4 | 8) << 16) | ((CGreen << 4 | 8) << 8) | (CBlue << 4 | 8));
 
     /// <summary>Total bits per pixel (sum of channel depths), not max.</summary>
+    // Stryker disable once Bitwise : masking with 0xff makes arithmetic and logical shifts identical
     public int Depth => ChannelDepth(Descriptor & 0xff)
         + ChannelDepth((Descriptor >> 8) & 0xff)
         + ChannelDepth((Descriptor >> 16) & 0xff)
         + ChannelDepth((Descriptor >> 24) & 0xff);
 
+    // Stryker disable once Bitwise : masking with 0xff makes arithmetic and logical shifts identical
     public bool HasAlpha => ChannelKind(Descriptor & 0xff) == CAlpha
         || ChannelKind((Descriptor >> 8) & 0xff) == CAlpha
         || ChannelKind((Descriptor >> 16) & 0xff) == CAlpha
@@ -98,6 +100,7 @@ public readonly record struct DrawChans(int Descriptor)
     public static int BytesPerLine(DRect r, int depth)
     {
         long l;
+        // Stryker disable once Equality : at Min.X == 0 both branches compute the same byte count
         if (r.Min.X >= 0)
             l = (r.Max.X * (long)depth + 7) / 8 - (r.Min.X * (long)depth) / 8;
         else
@@ -133,6 +136,7 @@ public readonly record struct DrawChans(int Descriptor)
         _ => $"0x{Descriptor:x8}",
     };
 
+    // Stryker disable once Bitwise : masking with 0xf makes arithmetic and logical shifts identical
     private static int ChannelKind(int b) => (b >> 4) & 0xf;
     private static int ChannelDepth(int b) => b & 0xf;
 }

@@ -69,8 +69,8 @@ public sealed class DrawNative
             .Export("Display.rgb", unchecked((int)0x8e71a513), (v, f) => d.DisplayRgb(f))
             .Export("Display.namedimage", 0x47522dfe, (v, f) => d.DisplayNamedImage(f))
             .Export("Image.draw", unchecked((int)0xe2951762), (v, f) => d.ImageDraw(f))
-            .Export("Image.line", 0x7288c7b9, (v, f) => d.ImageLine(f, false))
-            .Export("Image.lineop", unchecked((int)0xe34363b9), (v, f) => d.ImageLine(f, true))
+            .Export("Image.line", 0x7288c7b9, (v, f) => d.ImageLine(f))
+            .Export("Image.lineop", unchecked((int)0xe34363b9), (v, f) => d.ImageLine(f))
             .Export("Image.origin", unchecked((int)0x9171b0bd), (v, f) => d.ImageOrigin(f))
             .Export("Font.width", 0x1c70cba4, (v, f) => d.FontWidth(f))
             .Export("Image.readpixels", unchecked((int)0x93d30c7c), (v, f) => d.ImagePixels(f, false))
@@ -255,7 +255,6 @@ public sealed class DrawNative
         image?.Screen = screen;
         int w = _vm.Layout.WordBytes;
         var h = _vm.Heap.NewOpaque(screen, 4 * w);
-        _vm.Layout.WriteWord(h.Data, 0, 0);
         _vm.Layout.WriteHandle(h.Data, w, _vm.Heap.NewOpaque(screen.Image).Handle);
         _vm.Layout.WriteHandle(h.Data, 2 * w, _vm.Heap.NewOpaque(screen.Fill).Handle);
         _vm.SetReturnHandle(f, h.Handle);
@@ -324,7 +323,7 @@ public sealed class DrawNative
         Trace.Add($"after draw 0,0={dst.GetRgba(0,0):x8} 63,47={dst.GetRgba(63,47):x8}");
     }
 
-    private void ImageLine(DisFrame f, bool withOp)
+    private void ImageLine(DisFrame f)
     {
         var dst = Img(f, 0) ?? throw new DisRuntimeException("Draw: nil destination");
         var p0 = Pt(_vm, f, 1);
@@ -334,7 +333,6 @@ public sealed class DrawNative
         var sp = Pt(_vm, f, 9);
         uint color = src.GetRgba(sp.X, sp.Y);
         DrawRenderer.Line(dst, p0, p1, color, radius);
-        _ = withOp;
     }
 
     private void ImageOrigin(DisFrame f)
@@ -376,7 +374,7 @@ public sealed class DrawNative
         byte[] bytes = data.Data.AsSpan(data.Offset, data.Length).ToArray();
         int n = write ? DrawRenderer.WritePixels(image, r, bytes)
                       : DrawRenderer.ReadPixels(image, r, bytes);
-        Array.Copy(bytes, 0, data.Data, data.Offset, Math.Min(bytes.Length, data.Length));
+        Array.Copy(bytes, 0, data.Data, data.Offset, bytes.Length);
         _vm.SetReturnWord(f, n);
     }
 
@@ -390,8 +388,7 @@ public sealed class DrawNative
     private void DisplayNamedImage(DisFrame f)
     {
         var d = Disp(f, 0);
-        string name = _vm.ReadArgString(f, 1) ?? "";
-        DisImage? img = d.NamedImage(name);
+        DisImage? img = _vm.ReadArgString(f, 1) is { } name ? d.NamedImage(name) : null;
         _vm.SetReturnHandle(f, img is null ? -1 : _vm.Heap.NewOpaque(img).Handle);
     }
 

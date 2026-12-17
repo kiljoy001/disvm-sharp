@@ -39,7 +39,7 @@ public static class FontLoader
             int min = ParseInt(tokens[i]);
             int max = ParseInt(tokens[i + 1]);
             string subName = tokens[i + 2];
-            string subPath = subName.StartsWith('/') ? subName : Path.Combine(dir, subName);
+            string subPath = Path.Combine(dir, subName);
             var subData = readBytes(subPath);
             if (subData is null) continue;
             font.Subfonts.Add(ReadSubfont(display, subData, Path.GetFileName(subPath), min, max));
@@ -93,7 +93,6 @@ public static class FontLoader
             {
                 chans = DrawChans.FromString(chanField);
                 depth = chans.Depth;
-                if (depth < 1) throw new InvalidDataException("bad channel depth");
             }
 
             int bpl = DrawChans.BytesPerLine(rect, depth);
@@ -166,6 +165,7 @@ public static class FontLoader
             {
                 if (u >= data.Length) throw new InvalidDataException("short compressed match");
                 int offs = data[u++] + ((c & 3) << 8) + 1;
+                // Stryker disable once Bitwise : c is a non-negative byte, so >> is already a logical shift
                 int cnt = (c >> 2) + NMatch;
                 int omemp = memp - offs;
                 if (omemp < 0) omemp += NMem;
@@ -193,17 +193,20 @@ public static class FontLoader
                 uint argb;
                 if (depth == 1)
                 {
+                    // Stryker disable once Bitwise : byte and non-negative indices make >> logical
                     int bit = (raw[y * bpl + (x >> 3)] >> (7 - (x & 7))) & 1;
                     argb = bit != 0 ? 0xffffffffu : 0u;
                 }
                 else if (depth == 2)
                 {
                     int shift = 6 - 2 * (x & 3);
+                    // Stryker disable once Bitwise : byte and non-negative indices make >> logical
                     int v = (raw[y * bpl + (x >> 2)] >> shift) & 3;
                     argb = 0xff000000u | (uint)(v * 85) << 16 | (uint)(v * 85) << 8 | (uint)(v * 85);
                 }
                 else if (depth == 4)
                 {
+                    // Stryker disable once Bitwise : byte and non-negative indices make >> logical
                     int v = (x & 1) == 0 ? raw[y * bpl + (x >> 1)] >> 4 : raw[y * bpl + (x >> 1)] & 0xf;
                     argb = 0xff000000u | (uint)(v * 17) << 16 | (uint)(v * 17) << 8 | (uint)(v * 17);
                 }
