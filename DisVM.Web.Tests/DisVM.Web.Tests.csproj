@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Compile Include="..\DisVM.Tests\TestModuleBuilder.cs" Link="TestModuleBuilder.cs" />
+    <Compile Include="..\DisVM.Tests\VmOpHelpers.cs" Link="VmOpHelpers.cs" />
     <None Include="..\DisVM.Web\wwwroot\jsvm\*.dis" Link="fixtures\jsvm\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\DisVM.Web\wwwroot\jsvm\lib\*" Link="fixtures\jsvm\lib\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

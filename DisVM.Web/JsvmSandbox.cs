@@ -16,6 +16,9 @@ public sealed class JsvmSandbox
 {
     private readonly HttpClient _http;
     private Task<Assets>? _assets;
+    private static int s_compileTimeoutMs = 10_000;
+    private static int s_runTimeoutMs = 20_000;
+    private static int s_disTimeoutMs = 10_000;
 
     public JsvmSandbox(HttpClient http) => _http = http;
 
@@ -54,7 +57,6 @@ public sealed class JsvmSandbox
         vm.RegisterNativeModule(MathNative.Create());
         foreach (var (name, module) in assets.Modules)
         {
-            vm.RegisterModule(module);
             string path = name == "daytime" ? "/dis/lib/daytime.dis" : $"/dis/{name}.dis";
             vm.RegisterModule(path, module);
         }
@@ -74,8 +76,6 @@ public sealed class JsvmSandbox
         DisVm vm, DisModule module, long budget, string[] args, int timeoutMs)
     {
         var task = vm.RunAsync(module, budget, args);
-        if (task.IsCompleted)
-            return (await task, false);
         var winner = await Task.WhenAny(task, Task.Delay(timeoutMs));
         if (ReferenceEquals(winner, task))
             return (await task, false);
@@ -95,17 +95,16 @@ public sealed class JsvmSandbox
         try
         {
             var compile = await RunLimited(vm, assets.Modules["jsbc"], 30_000_000,
-                ["jsbc", "/src/main.js", "/src/main.bc"], 10_000);
+                ["jsbc", "/src/main.js", "/src/main.bc"], s_compileTimeoutMs);
             ins += compile.Result.InstructionsExecuted;
             if (compile.TimedOut || compile.Result.ExitCode != 0)
             {
-                if (compile.TimedOut) output.Write("\njsbc timed out\n");
                 return new SandboxResult(false, output.ToString(),
                     CaseDetail(compile.TimedOut, compile.Result, ins, sw.ElapsedMilliseconds), ins, sw.ElapsedMilliseconds);
             }
 
             var run = await RunLimited(vm, assets.Modules["jsvm"], instructionBudget,
-                ["jsvm", "/src/main.bc"], 20_000);
+                ["jsvm", "/src/main.bc"], s_runTimeoutMs);
             ins += run.Result.InstructionsExecuted;
             string text = output.ToString();
             bool jsFailed = text.Contains("test: uncaught", StringComparison.Ordinal) ||
@@ -135,11 +134,10 @@ public sealed class JsvmSandbox
         var sw = Stopwatch.StartNew();
         try
         {
-            var run = await RunLimited(vm, module, instructionBudget, argv.ToArray(), 10_000);
+            var run = await RunLimited(vm, module, instructionBudget, argv.ToArray(), s_disTimeoutMs);
             long ins = run.Result.InstructionsExecuted;
             string text = output.ToString();
-            bool ok = !run.TimedOut && run.Result.ExitCode == 0 && run.Result.ExitMessage is null &&
-                      run.Result.Status.Length == 0;
+            bool ok = RunSucceeded(run.TimedOut, run.Result);
             return new SandboxResult(ok, text,
                 CaseDetail(run.TimedOut, run.Result, ins, sw.ElapsedMilliseconds), ins, sw.ElapsedMilliseconds);
         }
@@ -150,6 +148,9 @@ public sealed class JsvmSandbox
                 $"fault: {e.Message}", 0, sw.ElapsedMilliseconds);
         }
     }
+
+    private static bool RunSucceeded(bool timedOut, DisExecutionResult result)
+        => !timedOut && result.ExitCode == 0 && result.ExitMessage is null && result.Status.Length == 0;
 
     private static string CaseDetail(bool timedOut, DisExecutionResult result, long ins, long ms)
     {

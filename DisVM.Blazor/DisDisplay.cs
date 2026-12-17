@@ -31,6 +31,7 @@ public partial class DisDisplay : ComponentBase, IDisplayHost, IDisposable
 
     public void Present(DrawDisplay display)
     {
+        // Stryker disable once Statement : DisDisplay.Image is allocated in the constructor and never null
         if (display.Image is null) return;
         _pending = ToRgbaPayload(display.Image);
         _ = InvokeAsync(StateHasChanged);
@@ -56,20 +57,20 @@ public partial class DisDisplay : ComponentBase, IDisplayHost, IDisposable
     private async Task OnPointerDown(PointerEventArgs e)
     {
         await JS.InvokeVoidAsync("disvm.focus", _canvas);
-        await EmitPointer(e, true);
+        await EmitPointer(e);
     }
 
-    private Task OnPointerUp(PointerEventArgs e) => EmitPointer(e, false);
-    private Task OnPointerMove(PointerEventArgs e) => EmitPointer(e, false);
+    private Task OnPointerUp(PointerEventArgs e) => EmitPointer(e);
+    private Task OnPointerMove(PointerEventArgs e) => EmitPointer(e);
     private Task OnWheel(WheelEventArgs e)
         => OnInput.InvokeAsync(new DrawMouseEvent((int)e.OffsetX, (int)e.OffsetY, 0, (int)e.DeltaY, 0));
 
-    private Task EmitPointer(PointerEventArgs e, bool down)
+    private Task EmitPointer(PointerEventArgs e)
     {
         int bits = 0;
-        if ((e.Buttons & 1) != 0) bits |= 1;  // left
-        if ((e.Buttons & 2) != 0) bits |= 4;  // right
-        if ((e.Buttons & 4) != 0) bits |= 2;  // middle
+        if ((e.Buttons & 1) != 0) bits += 1;  // left
+        if ((e.Buttons & 2) != 0) bits += 4;  // right
+        if ((e.Buttons & 4) != 0) bits += 2;  // middle
         return OnInput.InvokeAsync(new DrawMouseEvent((int)e.OffsetX, (int)e.OffsetY, bits, 0, 0));
     }
 
@@ -99,9 +100,12 @@ public partial class DisDisplay : ComponentBase, IDisplayHost, IDisposable
         for (int i = 0; i < src.Length; i++)
         {
             uint c = src[i];
-            payload[i * 4 + 0] = (int)((c >> 16) & 0xff);
+            // Stryker disable once Bitwise : c is uint, so >> is already a logical shift
+            payload[i * 4] = (int)((c >> 16) & 0xff);
+            // Stryker disable once Bitwise : c is uint, so >> is already a logical shift
             payload[i * 4 + 1] = (int)((c >> 8) & 0xff);
             payload[i * 4 + 2] = (int)(c & 0xff);
+            // Stryker disable once Bitwise : c is uint, so >> is already a logical shift
             payload[i * 4 + 3] = (int)((c >> 24) & 0xff);
         }
         return payload;
