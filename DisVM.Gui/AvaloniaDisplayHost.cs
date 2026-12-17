@@ -60,23 +60,7 @@ public sealed class AvaloniaDisplayHost : IDisplayHost
             }
             var src = display.Image.ToRgbaArray();
             using var fb = _bitmap.Lock();
-            unsafe
-            {
-                byte* p = (byte*)fb.Address;
-                for (int y = 0; y < h; y++)
-                {
-                    byte* row = p + y * fb.RowBytes;
-                    for (int x = 0; x < w; x++)
-                    {
-                        uint c = src[y * w + x];
-                        byte a = (byte)(c >> 24), r = (byte)(c >> 16), g = (byte)(c >> 8), b = (byte)c;
-                        row[x * 4 + 0] = (byte)(b * a / 255);
-                        row[x * 4 + 1] = (byte)(g * a / 255);
-                        row[x * 4 + 2] = (byte)(r * a / 255);
-                        row[x * 4 + 3] = a;
-                    }
-                }
-            }
+            AvaloniaPixel.WriteBgraPremul(src, w, h, fb.RowBytes, fb.Address);
         });
     }
 

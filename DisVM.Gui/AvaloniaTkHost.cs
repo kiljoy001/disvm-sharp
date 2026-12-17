@@ -67,19 +67,7 @@ public sealed class AvaloniaTkHost : ITkHost
             PixelFormat.Bgra8888, AlphaFormat.Premul);
         var src = image.ToRgbaArray();
         using var fb = bmp.Lock();
-        unsafe
-        {
-            byte* p = (byte*)fb.Address;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    uint c = src[y * w + x];
-                    byte a = (byte)(c >> 24), r = (byte)(c >> 16), g = (byte)(c >> 8), b = (byte)c;
-                    byte* q = p + y * fb.RowBytes + x * 4;
-                    q[0] = (byte)(b * a / 255); q[1] = (byte)(g * a / 255);
-                    q[2] = (byte)(r * a / 255); q[3] = a;
-                }
-        }
+        AvaloniaPixel.WriteBgraPremul(src, w, h, fb.RowBytes, fb.Address);
         ctl.Source = bmp;
     }
 }
