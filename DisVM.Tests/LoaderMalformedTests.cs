@@ -171,4 +171,60 @@ public sealed class LoaderMalformedTests
         Assert.Contains("bad descriptor for module data", Assert.Throws<DisFormatException>(() =>
             DisModule.Load(Minimal(dsize: 4), WordSize.Bits32, "s")).Message);
     }
+
+    [Fact]
+    public void Load_section_count_equal_to_image_length_is_not_rejected_early()
+    {
+        int len = Minimal().Length;
+        foreach (var img in new[]
+        {
+            Minimal(isize: len),
+            Minimal(hsize: len),
+            Minimal(lsize: len),
+        })
+        {
+            Assert.Equal(len, img.Length);
+            var ex = Assert.Throws<DisFormatException>(() => DisModule.Load(img, WordSize.Bits32, "s"));
+            Assert.DoesNotContain("section count exceeds image", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void Load_accepts_type_map_at_128_kib_boundary()
+    {
+        var before = new List<byte>();
+        Op(before, 0); Op(before, 1); Op(before, 128 * 1024);
+        before.AddRange(new byte[128 * 1024]);
+        var m = DisModule.Load(Minimal(hsize: 1, beforeName: before.ToArray()), WordSize.Bits32, "s");
+        var type = Assert.Single(m.Types);
+        Assert.Equal(128 * 1024, type.PointerMap.Length);
+        Assert.Equal(1, type.Size);
+    }
+
+    [Fact]
+    public void Load_section_lengths_and_ldt_import_count_are_exact()
+    {
+        var b = new TestModuleBuilder(WordSize.Bits32);
+        b.AddType(4);
+        b.AddType(8);
+        b.AddDefW(1, 0);
+        b.AddLinkage("one", "two");
+        b.AddExternalLink(0, 0, 0, "run");
+        b.AddHandler(0, 0, 1, 1, ("boom", 1));
+        b.Ret();
+        var img = b.Build(0, 0, 4);
+        var m = DisModule.Load(img, WordSize.Bits32, "s");
+        Assert.Equal(m.TypeOffset - m.CodeOffset, m.CodeLength);
+        Assert.Equal(m.DataOffset - m.TypeOffset, m.TypeLength);
+        Assert.True(m.DataLength > 0);
+        Assert.Equal(m.LinkageDescriptorOffset - m.LinkOffset, m.LinkLength);
+        Assert.Equal(m.ExceptionOffset - m.LinkageDescriptorOffset, m.LinkageDescriptorLength);
+        Assert.Equal(m.Image.Length - m.ExceptionOffset, m.ExceptionLength);
+        Assert.Equal(2, m.LdtImportCount);
+        Assert.Equal(1, m.ExceptionCount);
+        Assert.True(m.CodeLength > 0);
+        Assert.True(m.LinkLength > 0);
+        Assert.True(m.LinkageDescriptorLength > 0);
+        Assert.True(m.ExceptionLength > 0);
+    }
 }

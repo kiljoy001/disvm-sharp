@@ -230,4 +230,96 @@ public sealed class TkNativeExtraTests
         Assert.Equal(new[] { "" }, TkNative.Split("{}"));
         Assert.Equal(new[] { "quote", "\"two" }, TkNative.Split("quote \"two"));
     }
+
+    private sealed class RecordingTkHost : ITkHost
+    {
+        public Dictionary<string, FakeTkWidget> Widgets { get; } = new();
+        public List<(string Path, string Text)> SetTexts { get; } = new();
+        public List<(string Path, string Options)> Packs { get; } = new();
+        public object Create(string kind, string path)
+        {
+            var w = new FakeTkWidget { Kind = kind, Path = path };
+            Widgets[path] = w;
+            return w;
+        }
+        public void SetText(object widget, string text)
+        {
+            var w = (FakeTkWidget)widget;
+            w.Text = text;
+            SetTexts.Add((w.Path, text));
+        }
+        public void Pack(object widget, string options)
+        {
+            var w = (FakeTkWidget)widget;
+            w.Options = options;
+            Packs.Add((w.Path, options));
+        }
+        public void Present(DisImage image) { }
+    }
+
+    [Fact]
+    public void Recording_host_observes_text_pack_command_forms_and_defaults()
+    {
+        var vm = new DisVm(WordSize.Bits64);
+        var host = new RecordingTkHost();
+        var tk = TkNative.Create(vm, host);
+        int top = tk.CreateToplevelForTest(40, 30);
+
+        Assert.Equal("", tk.Execute(top, "label .l -label A"));
+        Assert.Equal("", tk.Execute(top, ".l configure -text B"));
+        Assert.Equal("B", tk.Widget(top, ".l")!.Text);
+        Assert.Contains((".l", "B"), host.SetTexts);
+        host.SetTexts.Clear();
+        Assert.Equal("", tk.Execute(top, ".l set C"));
+        Assert.Equal("C", tk.Widget(top, ".l")!.Text);
+        Assert.Contains((".l", "C"), host.SetTexts);
+
+        Assert.Equal("", tk.Execute(top, "label .p -label P"));
+        Assert.Equal("", tk.Execute(top, "pack {} .p"));
+        Assert.Equal(".p", tk.Widget(top, ".p")!.Options);
+        Assert.Contains((".p", ".p"), host.Packs);
+
+        Assert.Equal("", tk.Execute(top, "label .both -text T -label L"));
+        Assert.Equal("T", tk.Widget(top, ".both")!.Text);
+        Assert.Equal("", tk.Execute(top, ".both configure -label L2 -text T2"));
+        Assert.Equal("T2", tk.Widget(top, ".both")!.Text);
+
+        Assert.Equal("unknown command \"zzz\"", tk.Execute(top, "zzz propagate"));
+        Assert.Equal("unknown command \"\"", tk.Execute(top, "{} propagate"));
+        Assert.Equal("unknown command \"other\" for .p", tk.Execute(top, ".p other x"));
+
+        Assert.Equal("", tk.Execute(top, "button .b -command {send ev1 val}"));
+        Assert.Equal("", tk.Execute(top, ".b invoke"));
+        Assert.Equal("val", tk.TakeEvent("ev1"));
+        Assert.Equal("", tk.Execute(top, ".b dirty"));
+        Assert.Equal("", tk.Execute(top, ".b dirty extra"));
+
+        Assert.Equal("", tk.Execute(top, "frame .f"));
+        Assert.Equal("", tk.Widget(top, ".f")!.Command);
+        var bare = new FakeTkWidget { Kind = "k", Path = ".k" };
+        Assert.Equal("", bare.Text);
+        Assert.Equal("", bare.Options);
+        Assert.Equal("", bare.Command);
+
+        var option = typeof(TkNative).GetMethod("Option", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Equal("v", (string?)option.Invoke(null, [new List<string> { "-x", "v" }, "-x"]));
+        Assert.Null(option.Invoke(null, [new List<string> { "-x" }, "-x"]));
+    }
+
+    [Fact]
+    public void Namechan_zero_size_channel_send_throws_out_of_range()
+    {
+        var (vm, tk, _) = New();
+        var channel = vm.Heap.NewChannel(null, 1);
+        var nameHandle = vm.Heap.NewString("zero").Handle;
+        var (_, res) = Invoke(tk, vm, "namechan", f =>
+        {
+            ArgHandle(vm, f, 1, channel.Handle);
+            ArgHandle(vm, f, 2, nameHandle);
+        });
+        Assert.Equal(0, vm.Layout.ReadWord(res, 0));
+        int top = tk.CreateToplevelForTest(20, 20);
+        Assert.Equal("", tk.Execute(top, "button .b -command {send zero hi}"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => tk.Invoke(top, ".b"));
+    }
 }

@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Media.Imaging;
+using Avalonia.Skia;
 using Avalonia.Threading;
 using DisVM;
 using DisVM.Draw;
@@ -15,7 +16,9 @@ namespace DisVM.Tests;
 public static class AvaloniaTestAppBuilder
 {
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<AvaloniaTestApplication>().UseHeadless(new AvaloniaHeadlessPlatformOptions());
+        => AppBuilder.Configure<AvaloniaTestApplication>()
+            .UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 }
 
 public sealed class AvaloniaTestApplication : Application
@@ -28,6 +31,14 @@ public sealed class AvaloniaGuiExtraTests
         HeadlessUnitTestSession.StartNew(typeof(AvaloniaTestAppBuilder));
 
     private static async Task FlushUi() => await Dispatcher.UIThread.InvokeAsync(() => { });
+
+    private static byte[] ReadPixels(WriteableBitmap bmp)
+    {
+        using var fb = bmp.Lock();
+        var bytes = new byte[fb.RowBytes * bmp.PixelSize.Height];
+        Marshal.Copy(fb.Address, bytes, 0, bytes.Length);
+        return bytes;
+    }
 
 
     [Fact]
@@ -56,7 +67,8 @@ public sealed class AvaloniaGuiExtraTests
         Assert.Equal("Test Title", window.Title);
         Assert.Equal(12d, window.Width);
         Assert.Equal(12d, window.Height);
-        Assert.IsType<Image>(window.Content);
+        var image = Assert.IsType<Image>(window.Content);
+        Assert.Equal(Avalonia.Media.Stretch.None, image.Stretch);
 
         host.Present(display);
         await FlushUi();
@@ -64,6 +76,8 @@ public sealed class AvaloniaGuiExtraTests
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         var bmp = Assert.IsType<WriteableBitmap>(bmpField.GetValue(host));
         Assert.Equal(new PixelSize(12, 12), bmp.PixelSize);
+        var pixels = ReadPixels(bmp);
+        Assert.Equal(new byte[] { 32, 64, 128, 128, 0, 0, 0, 0 }, pixels[..8]);
         host.Present(display);
         await FlushUi();
         Assert.Same(bmp, bmpField.GetValue(host));
@@ -76,7 +90,8 @@ public sealed class AvaloniaGuiExtraTests
         var bmp2 = Assert.IsType<WriteableBitmap>(bmpField.GetValue(host));
         Assert.NotSame(bmp, bmp2);
         Assert.Equal(new PixelSize(14, 13), bmp2.PixelSize);
-        Assert.Same(bmp2, ((Image)window.Content!).Source);
+        Assert.Equal(new byte[] { 255, 255, 255, 255 }, ReadPixels(bmp2)[..4]);
+        Assert.Same(bmp2, image.Source);
 
         // Pointer and keyboard events flow through the window handlers.
         Assert.True(window.IsVisible);
@@ -95,9 +110,11 @@ public sealed class AvaloniaGuiExtraTests
 
         var mouse = events.OfType<DrawMouseEvent>().ToList();
         Assert.Contains(mouse, e => e.X == 4 && e.Y == 5 && e.Buttons == 0);
-        Assert.Contains(mouse, e => e.Buttons == 1);
-        Assert.Contains(mouse, e => e.Buttons == 2);
-        Assert.Contains(mouse, e => e.Buttons == 4);
+        Assert.Contains(mouse, e => e.X == 6 && e.Y == 7 && e.Buttons == 1);
+        Assert.Contains(mouse, e => e.X == 6 && e.Y == 7 && e.Buttons == 0);
+        Assert.Contains(mouse, e => e.X == 8 && e.Y == 9 && e.Buttons == 2);
+        Assert.Contains(mouse, e => e.X == 10 && e.Y == 11 && e.Buttons == 4);
+        Assert.Contains(mouse, e => e.X == 10 && e.Y == 11 && e.Buttons == 0);
         Assert.Contains(events.OfType<DrawKeyEvent>(), e => e.Rune == (int)Key.Enter && e.Down);
         Assert.Contains(events.OfType<DrawKeyEvent>(), e => e.Rune == (int)Key.A && !e.Down);
 
@@ -126,8 +143,9 @@ public sealed class AvaloniaGuiExtraTests
         Assert.Equal(Avalonia.Media.Stretch.None, canvas.Stretch);
         Assert.IsType<Border>(host.Create("mystery", ".m"));
         Assert.NotNull(host.Window);
+        Assert.True(host.Window!.IsVisible);
         Assert.NotNull(host.Root);
-        Assert.Equal(400d, host.Window!.Width);
+        Assert.Equal(400d, host.Window.Width);
         Assert.Equal(300d, host.Window.Height);
         Assert.Same(host.Root, host.Window.Content);
         Assert.Equal(8, host.Root!.Children.Count);
@@ -157,6 +175,7 @@ public sealed class AvaloniaGuiExtraTests
         host.Present(display.Image);
         var source = Assert.IsType<WriteableBitmap>(canvas.Source);
         Assert.Equal(new PixelSize(2, 1), source.PixelSize);
+        Assert.Equal(new byte[] { 32, 64, 128, 128 }, ReadPixels(source)[..4]);
         Assert.Null(img.Source);
 
         var noImage = new AvaloniaTkHost();
@@ -169,7 +188,7 @@ public sealed class AvaloniaGuiExtraTests
     [Fact]
     public void Pixel_writer_premultiplies_bgra_with_row_stride()
     {
-        var src = new uint[] { 0x80FF8040u, 0x00112233u, 0xFFFFFFFFu, 0xAAFF8040u };
+        var src = new uint[] { 0x80FF8040u, 0x00112233u, 0xAA804020u, 0xAAFF8040u };
         int rowBytes = 12; // 4 pixels wide max = 8 bytes used, 4 bytes padding
         IntPtr buf = Marshal.AllocHGlobal(rowBytes * 2);
         try
@@ -179,7 +198,7 @@ public sealed class AvaloniaGuiExtraTests
             var bytes = new byte[rowBytes * 2];
             Marshal.Copy(buf, bytes, 0, bytes.Length);
             Assert.Equal(new byte[] { 32, 64, 128, 128, 0, 0, 0, 0, 0xEE, 0xEE, 0xEE, 0xEE }, bytes[..12]);
-            Assert.Equal(new byte[] { 255, 255, 255, 255, 42, 85, 170, 170, 0xEE, 0xEE, 0xEE, 0xEE }, bytes[12..]);
+            Assert.Equal(new byte[] { 21, 42, 85, 170, 42, 85, 170, 170, 0xEE, 0xEE, 0xEE, 0xEE }, bytes[12..]);
         }
         finally { Marshal.FreeHGlobal(buf); }
     }

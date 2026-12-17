@@ -231,6 +231,7 @@ public sealed partial class DisModule
                     break;
             }
 
+            // Stryker disable once Bitwise : add is a byte, so >> is already a logical shift
             switch ((add >> 3) & 0x07) // USRC
             {
                 case 0x00: // AMP
@@ -310,6 +311,7 @@ public sealed partial class DisModule
             int payloadAt = r.Position;
             int payloadLen = 0;
             int? typeIndex = null, index = null;
+            // Stryker disable once Bitwise : sm is a non-negative byte, so >> is already a logical shift
             switch (sm >> 4) // DTYPE
             {
                 case 1: // DEFB

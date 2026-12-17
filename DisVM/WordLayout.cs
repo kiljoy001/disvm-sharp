@@ -134,7 +134,7 @@ public sealed class WordLayout
 
     private static void CheckRange(ReadOnlySpan<byte> data, int offset, int size)
     {
-        if (offset < 0 || size < 0 || offset > data.Length - size)
+        if (offset < 0 || offset > data.Length - size)
             throw new ArgumentOutOfRangeException(nameof(offset), "access outside Dis object");
     }
 }

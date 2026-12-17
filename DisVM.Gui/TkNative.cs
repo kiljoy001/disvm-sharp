@@ -145,10 +145,6 @@ public sealed class TkNative
                 w.Canvas = st.Display.NewImage(DRect.Rect(0, 0, 200, 200), DrawChans.RGBA32, 0, 0);
             st.Widgets[path] = w;
             _host.Create(head, path);
-            if (head == "button")
-            {
-                // Event command is parsed on invoke.
-            }
             return "";
         }
         if (head == "pack")
@@ -166,7 +162,7 @@ public sealed class TkNative
                 if (text is not null) { w.Text = text; _host.SetText(w, text); }
                 return "";
             }
-            if (words.Count >= 2 && words[1] == "set" && words.Count >= 3)
+            if (words.Count > 2 && words[1] == "set")
             {
                 w.Text = words[2];
                 _host.SetText(w, w.Text);
@@ -221,7 +217,7 @@ public sealed class TkNative
     {
         var result = new List<string>();
         int i = 0;
-        while (i < s.Length)
+        while (true)
         {
             while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
             if (i >= s.Length) break;
