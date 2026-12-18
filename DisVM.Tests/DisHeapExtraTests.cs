@@ -23,7 +23,7 @@ public sealed class DisHeapExtraTests
         Assert.Equal(0, heap.AllocateArray(Type(1), 0).Length);
         Assert.Throws<OverflowException>(() => heap.AllocateArray(Type(1 << 30), 4));
         Assert.Throws<ArgumentNullException>(() => heap.AllocateSlice(null!, 0, 0));
-        Assert.Throws<ArgumentNullException>(() => heap.NewString(null!));
+        Assert.Equal("value", Assert.Throws<ArgumentNullException>(() => heap.NewString(null!)).ParamName);
         Assert.Throws<ArgumentNullException>(() => heap.NewStringBytes(null!));
         Assert.Throws<ArgumentNullException>(() => heap.ConsRaw(null!, null, null));
         Assert.Throws<ArgumentNullException>(() => heap.NewModuleRef(null!));
@@ -34,8 +34,12 @@ public sealed class DisHeapExtraTests
         var a = heap.NewString("a");
         Assert.Same(a, heap.Resolve(a.Handle));
         Assert.True(heap.IsAlive(a));
-        a.Handle = 1; // one past the last slot
+        a.Handle = 1;
         Assert.False(heap.IsAlive(a));
+        var oneSlot = new DisHeap(WordSize.Bits64);
+        var only = oneSlot.NewString("only");
+        only.Handle = 1; // one past the last slot
+        Assert.False(oneSlot.IsAlive(only));
         // Restore handle for later unreachable object tests via new object.
         var b = heap.NewString("b");
         heap.Collect();
@@ -77,6 +81,7 @@ public sealed class DisHeapExtraTests
 
         var opaque0 = heap.NewOpaque(new object());
         Assert.Empty(opaque0.Data);
+        Assert.Same(Array.Empty<byte>(), opaque0.Data);
         var opaque2 = heap.NewOpaque(new object(), 2);
         Assert.Equal(2, opaque2.Data.Length);
 
@@ -143,6 +148,101 @@ public sealed class DisHeapExtraTests
             Assert.Equal(0xff801234u, g.GetRgba(0, 0));
         }
         Assert.Throws<OverflowException>(() => d.NewImage(DRect.Rect(0, 0, 65536, 65536), DrawChans.RGBA32, 0, 0));
+        Assert.Throws<OverflowException>(() => d.NewImage(DRect.Rect(0, 0, 32768, 16384), DrawChans.RGBA32, 0, 0));
+        Assert.Throws<OverflowException>(() => heap.NewDisplay(65536, 65536));
+    }
+
+    [Fact]
+    public void Live_count_handle_bounds_and_null_work_slots()
+    {
+        Assert.Equal(-1, new DisString(Array.Empty<byte>()).Handle);
+        var heap = new DisHeap(WordSize.Bits64);
+        Assert.Equal(0, heap.LiveCount);
+        var a = heap.NewString("a");
+        Assert.Equal(1, heap.LiveCount);
+        _ = heap.NewString("b");
+        Assert.Equal(2, heap.LiveCount);
+
+        // A raw root handle equal to the slot count is rejected without indexing.
+        var oneSlot = new DisHeap(WordSize.Bits64);
+        int w = oneSlot.Layout.WordBytes;
+        var kept = oneSlot.NewString("kept");
+        var raw = new byte[w];
+        oneSlot.Layout.WriteHandle(raw, 0, 1);
+        oneSlot.CollectWithRawRoots(Array.Empty<DisHeapObject?>(), new[] { (raw, Type(w, 0x80)) });
+        Assert.False(oneSlot.IsAlive(kept));
+
+        // A stale handle pointing into a freed slot is skipped while draining the mark stack.
+        heap.Collect();
+        Assert.False(heap.IsAlive(a));
+        a.Handle = 0;
+        heap.Collect(a);
+        Assert.Equal(0, heap.LiveCount);
+    }
+
+    [Fact]
+    public void Reference_scans_use_declared_slot_counts_and_word_offsets()
+    {
+        var heap = new DisHeap(WordSize.Bits64);
+        int w = heap.Layout.WordBytes;
+        _ = heap.NewString("dummy"); // ensure target handles are non-zero
+        var target = heap.NewString("target");
+        Assert.NotEqual(0, target.Handle);
+
+        // Extra pointer-map bit outside the declared two-word size must not be scanned.
+        var edgeElem = Type(2 * w, 0x20); // marks slot2 only
+        var edgeArray = heap.AllocateArray(edgeElem, 1);
+        Assert.Empty(heap.References(edgeArray).ToArray());
+        var edgeChan = heap.NewChannel(edgeElem, 1);
+        edgeChan.Buffer.Add(new byte[2 * w]);
+        var modBuilder = new TestModuleBuilder(WordSize.Bits64);
+        int frame = modBuilder.AddFrameType(0);
+        modBuilder.Ret();
+        var module = DisModule.Load(modBuilder.Build(0, frame), WordSize.Bits64);
+        var frameObj = new DisFrame(1, module.GetType(frame)!, new byte[64], module);
+        var sender = new DisProcess(1, module, Array.Empty<byte>(), frameObj, 0)
+        {
+            PendingValue = new byte[2 * w],
+        };
+        edgeChan.SendQueue.Enqueue(sender);
+        Assert.Empty(heap.References(edgeChan).ToArray());
+
+        // Pointer slot1 values and offsets are distinct from slot0 in buffers, pending values and module data.
+        var ptrElem = Type(2 * w, 0x40); // marks slot1 only
+        var chan = heap.NewChannel(ptrElem, 1);
+        var value = new byte[2 * w];
+        heap.Layout.WriteHandle(value, w, target.Handle);
+        chan.Buffer.Add(value);
+        Assert.Equal(new[] { target.Handle }, heap.References(chan).ToArray());
+        var senderChan = heap.NewChannel(ptrElem, 1);
+        var sender2 = new DisProcess(2, module, Array.Empty<byte>(), frameObj, 0) { PendingValue = value };
+        senderChan.SendQueue.Enqueue(sender2);
+        Assert.Equal(new[] { target.Handle }, heap.References(senderChan).ToArray());
+
+        var data = new TestModuleBuilder(WordSize.Bits64);
+        data.AddType(2 * w, 0x40);
+        int df = data.AddFrameType(0);
+        data.Ret();
+        var dataMod = DisModule.Load(data.Build(0, df), WordSize.Bits64);
+        var mp = new byte[2 * w];
+        heap.Layout.WriteHandle(mp, w, target.Handle);
+        var mr = heap.NewModuleRef("M", new ModuleInstance(dataMod, mp, Array.Empty<ModuleLink>()));
+        Assert.Equal(new[] { target.Handle }, heap.References(mr).ToArray());
+    }
+
+    [Fact]
+    public void Array_accessors_honor_nonzero_element_and_slot_offsets()
+    {
+        var heap = new DisHeap(WordSize.Bits64);
+        int w = heap.Layout.WordBytes;
+        var arr = heap.AllocateArray(Type(4 * w, 0x40), 2); // pointer at slot1 of each element
+        var target = heap.NewString("target");
+        heap.SetArrayPointer(arr, 1, w, target);
+        Assert.Same(target, heap.GetArrayPointer(arr, 1, w));
+        heap.SetArrayWord(arr, 1, 2 * w, 12345);
+        Assert.Equal(12345, heap.GetArrayWord(arr, 1, 2 * w));
+        Assert.Equal(0, heap.GetArrayWord(arr, 0, 2 * w));
+        Assert.Equal(0, heap.GetArrayWord(arr, 1, 0));
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text;
 using DisVM;
 
 namespace DisVM.Tests;
@@ -255,5 +257,60 @@ public class PrintFormatEdgeTests
                 () => FormatPropertyTests.FormatOne(ws, "%100000000d", "w", "0"));
             Assert.Equal("out of memory: main", ex.Value);
         }
+    }
+
+    private static void InvokeFormatHelper(string name, Type[] parameterTypes, params object[] args)
+    {
+        var method = typeof(PrintFormat).GetMethod(name,
+            BindingFlags.Static | BindingFlags.NonPublic, parameterTypes)!;
+        try
+        {
+            method.Invoke(null, args);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            throw ex.InnerException;
+        }
+    }
+
+    [Fact]
+    public void Output_cap_helpers_guard_exact_boundaries()
+    {
+        const int max = 16 * 1024 * 1024;
+        var sb = new StringBuilder(max);
+        sb.Length = max;
+
+        var pad = new[] { typeof(StringBuilder), typeof(int) };
+        sb.Length = max - 1;
+        InvokeFormatHelper("Pad", pad, sb, 1);
+        Assert.Equal(max, sb.Length);
+        sb.Length = max - 1;
+        Assert.Equal("out of memory: main",
+            Assert.Throws<DisRaiseException>(() => InvokeFormatHelper("Pad", pad, sb, 2)).Value);
+
+        var append = new[] { typeof(StringBuilder), typeof(char) };
+        sb.Length = max - 1;
+        InvokeFormatHelper("Append", append, sb, 'x');
+        Assert.Equal(max, sb.Length);
+        sb.Length = max;
+        Assert.Equal("out of memory: main",
+            Assert.Throws<DisRaiseException>(() => InvokeFormatHelper("Append", append, sb, 'x')).Value);
+
+        var appendText = new[] { typeof(StringBuilder), typeof(string) };
+        sb.Length = max - 1;
+        InvokeFormatHelper("AppendText", appendText, sb, "x");
+        Assert.Equal(max, sb.Length);
+        sb.Length = max - 1;
+        Assert.Equal("out of memory: main",
+            Assert.Throws<DisRaiseException>(() => InvokeFormatHelper("AppendText", appendText, sb, "xy")).Value);
+
+        var appendBuffer = new[] { typeof(StringBuilder), typeof(char[]), typeof(int), typeof(int) };
+        var buffer = new[] { 'x', 'y' };
+        sb.Length = max - 1;
+        InvokeFormatHelper("AppendText", appendBuffer, sb, buffer, 0, 1);
+        Assert.Equal(max, sb.Length);
+        sb.Length = max - 1;
+        Assert.Equal("out of memory: main",
+            Assert.Throws<DisRaiseException>(() => InvokeFormatHelper("AppendText", appendBuffer, sb, buffer, 0, 2)).Value);
     }
 }

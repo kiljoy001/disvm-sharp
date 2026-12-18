@@ -150,6 +150,7 @@ public sealed class DisHeap
         while (work.Count > 0)
         {
             var obj = Resolve(work.Pop());
+            // Stryker disable once Statement : References matches no case for a null object, so falling through yields no references just like continue
             if (obj is null) continue;
             foreach (int handle in References(obj))
                 MarkHandle(handle);
@@ -320,7 +321,7 @@ public sealed class DisHeap
     public DisDisplay NewDisplay(int width, int height)
     {
         if (width < 0 || height < 0) throw new ArgumentOutOfRangeException(nameof(width));
-        var d = Add(new DisDisplay(this, DRect.Rect(0, 0, width, height)), checked(width * height * 4));
+        var d = Add(new DisDisplay(this, DRect.Rect(0, 0, width, height)), width * height * 4);
         return d;
     }
 
@@ -329,12 +330,13 @@ public sealed class DisHeap
     {
         r = r.Canon();
         int n = checked(r.Dx * r.Dy);
+        int bytes = checked(n * 4);
         var pixels = new uint[n];
         uint argb = DisImage.ColorToRgba(color);
         if (chans == DrawChans.Grey1 || chans == DrawChans.Grey2 || chans == DrawChans.Grey4 || chans == DrawChans.Grey8)
             argb = 0xff000000u | (argb & 0x00ffffffu);
         Array.Fill(pixels, argb);
-        return Add(new DisImage(display, r, chans, repl, pixels), checked(n * 4));
+        return Add(new DisImage(display, r, chans, repl, pixels), bytes);
     }
 
     public DisFont NewFont(string name, int height, int ascent, DisDisplay? display)
@@ -346,6 +348,7 @@ public sealed class DisHeap
     /// <summary>heapz()/heap(): zero the object, then set pointer slots to H.</summary>
     private void InitPointerSlots(byte[] data, DisTypeDescriptor type, int baseOffset, int count)
     {
+        // Stryker disable once Statement : an empty pointer map makes IsPointerSlot false for every slot, so running the loop writes nothing
         if (type.PointerMap.Length == 0) return;
         int slots = type.Size / Layout.WordBytes;
         for (int n = 0; n < count; n++)
