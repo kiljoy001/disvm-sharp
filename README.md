@@ -49,6 +49,9 @@ dotnet test DisVM.slnx
 ```
 
 Target framework `net10.0`. The 9P mount support uses NinePSharp's client.
+`DisVM.Coyote.Tests` runs the scheduler, channel, and async-host concurrency paths under
+Coyote systematic testing; its build target restores the local `coyote` tool and rewrites the
+test and `DisVM` assemblies before testing.
 
 ## Minimal host
 

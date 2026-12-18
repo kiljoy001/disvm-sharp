@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Coyote" Version="1.8.0" />
+    <PackageReference Include="Microsoft.Coyote.Test" Version="1.8.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Compile Include="..\DisVM.Tests\TestModuleBuilder.cs" Link="TestModuleBuilder.cs" />
+    <Compile Include="..\DisVM.Tests\VmOpHelpers.cs" Link="VmOpHelpers.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DisVM\DisVM.csproj" />
+  </ItemGroup>
+
+  <Target Name="CoyoteRewrite" AfterTargets="Build">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/.." Command="dotnet tool restore" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/.." Command="dotnet tool run coyote rewrite &quot;$(TargetDir)DisVM.Coyote.Tests.dll&quot; --rewrite-memory-locations false" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/.." Command="dotnet tool run coyote rewrite &quot;$(TargetDir)DisVM.dll&quot; --rewrite-memory-locations false" />
+  </Target>
+
+</Project>
