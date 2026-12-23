@@ -24,6 +24,12 @@ public sealed class DisHeap
     public int CollectionCount { get; private set; }
     public long BytesAllocated { get; private set; }
 
+    /// <summary>Objects allocated since the heap was made, counted by each allocation.</summary>
+    public long Allocations { get; private set; }
+
+    // Told of each FD a collection finds unreachable (docs/HOSTING.md H8).
+    internal Action<DisFd>? FdUnreachable { get; set; }
+
     public DisHeapObject? Resolve(int handle)
     {
         if (handle < 0 || handle >= _slots.Count) return null;
@@ -156,6 +162,7 @@ public sealed class DisHeap
         }
 
         int live = 0;
+        List<DisFd>? dropped = null;
         for (int i = 0; i < _slots.Count; i++)
         {
             var obj = _slots[i];
@@ -166,12 +173,17 @@ public sealed class DisHeap
             }
             else
             {
+                if (obj is DisFd fd && FdUnreachable is not null)
+                    (dropped ??= new()).Add(fd);
                 obj.Handle = -1;
                 _slots[i] = null;
                 _free.Push(i);
             }
         }
         LiveCount = live;
+        if (dropped is not null)
+            foreach (var fd in dropped)
+                FdUnreachable!(fd);
     }
 
     /// <summary>All handles reachable from an object, in descriptor order.</summary>
@@ -312,6 +324,7 @@ public sealed class DisHeap
         }
         obj.Handle = handle;
         LiveCount++;
+        Allocations++;
         BytesAllocated += bytes;
         return obj;
     }

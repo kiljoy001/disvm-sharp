@@ -1,0 +1,7 @@
+caught fail:oops
+lib caught fail:inner one
+outer caught fail:outer
+loop 0
+loop 1
+loop 2
+done

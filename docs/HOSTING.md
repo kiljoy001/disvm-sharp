@@ -196,14 +196,110 @@ Test: `fixtures/sys/loadtest.b` and `greet.b`, compiled by purgatorio's 32-bit a
 purgatorio-64's 64-bit `limbo`, on a host `$Sys` with a source, one test per requirement in both
 word sizes.
 
+## H8. An FD finalizer
+
+`DisVm.FdUnreachable` (`Action<DisFd>?`) is told of each `ref FD` a collection sweeps, as
+Inferno's FD destructor closes the descriptor when its last reference goes; `DisFd.Host` keeps
+what the host needs to close it, such as the descriptor group it was opened in. Inferno counts
+references and closes at once; DisVM collects, so with a finalizer set a run that is about to
+wait for host I/O, and has allocated since its last collection, collects first once no I/O has
+completed within `FdCollectDelay` (2 ms by default). A pipe's reader waiting for its writer's
+close is such a wait. Without a finalizer nothing collects on a wait.
+
+Test: `HostingTests` H8, in both word sizes and both run loops.
+
+## H11. A Prog's own state
+
+Inferno keeps each Prog's environment and error strings in its `Osenv`; a kernel host keeps
+what it needs per Prog in the VM:
+
+* H11.1 `DisVm.ProgHost` (`object?`) is the running Prog's host object, such as its environment.
+  The first Prog's is `FirstProgHost` (default null); a Prog made by `spawn` or `mspawn` starts
+  with its spawner's. An `IDisProgHost` (H11.3) is shared instead, the first Prog's from
+  `FirstProgHost` as if it had spawned it. Outside a Prog it reads null and setting it does nothing.
+* H11.2 `LastError` is the running Prog's error string. A spawned Prog's starts empty, as
+  `newprog`'s fresh `Osenv` buffers do; the first Prog's starts as whatever `LastError` held
+  before the run. Outside a Prog it is the VM's own.
+* H11.3 A host object that implements `IDisProgHost` is told of its holder's spawns and end:
+  `spawn` gives the new Prog what `Share(id)` returns for the new Prog's id, and a Prog that ends, by returning, by
+  `exit`, by an uncaught exception or by a kill (H14), calls `Ended(module, status)` once on what
+  it holds, with the running module's name and progexit's `estr`: `""` for a return or `exit`,
+  the exception's text, or `"killed"`. A run that ends with Progs still holding objects, by a
+  kill of the run or by the first Prog's end without `EndWithLastProg`, tells nothing: the host
+  sweeps what it made.
+* H11.4 The completion of a Prog parked by `BlockCurrentOn` runs as that Prog: `ProgHost`,
+  `LastError` and `CurrentProgId` are the parked Prog's while it runs.
+
+## H12. Prog ids from the host
+
+`DisVm.ProgIds` (`Func<int>?`) gives the id of every Prog of a run, the first included, so a
+kernel can number Progs in its own id space; null numbers them 0, 1, 2 and on, as before.
+`CurrentProgId` is the running Prog's id, or -1 outside a Prog.
+
+Test: `HostingTests` H11 and H12, in both word sizes.
+
+## H13. Load of `$self`
+
+`load M "$self"`, as `xec.c`'s `iload` gives it, is the running module: its exports are linked
+through the import's descriptor, and the new reference shares the running instance's data, so a
+global written through one is read through the other. It never asks the module source. Inferno's
+sh loads itself so.
+
+Test: `selftest.b`, compiled by both limbos.
+
+## H14. Prog groups and kills
+
+As Inferno's `/prog/n/ctl` takes `kill` and `killgrp`:
+
+* H14.1 Each Prog is in a Prog group: the first Prog's is its id, and a spawned Prog's is its
+  spawner's. `NewProgGroup()` makes the running Prog's group its own id, as `pctl(NEWPGRP)` does;
+  `CurrentProgGroup` reads it.
+* H14.2 `KillProg(id)` and `KillProgGroup(group)` may be called from any thread. The run ends the
+  Prog, or every Prog of the group, before its next quantum, or at once while it waits for host
+  I/O, a sleep or a channel. A killed Prog leaves every queue it waits in; one parked on the host
+  never runs its completion. Its end is told with status `"killed"`.
+* H14.3 A kill of the first Prog without `EndWithLastProg` ends the run with status `killed`. A
+  kill of an id no running Prog has, or outside a run, does nothing.
+
+Test: `HostingTests` H14, in both word sizes and both run loops.
+
+## H15. One task for many parks
+
+`BlockCurrentOn(task, …)` may be given one task by many Progs, as a host is when it hands out
+`Task.CompletedTask`, or when .NET hands two calls that complete at once with the same small result
+one cached task. Each park waits on its own, and every Prog parked on the task runs on when it
+completes.
+
+Test: `HostingTests` H15, in both word sizes and both run loops.
+
+## H16. A parked native call keeps its arguments
+
+A native function's frame is the one Inferno's runtime tables give it (`libinterp/sysmod.h` and
+its kin, which `limbo -t` makes), with its size and pointer map in each word size. So what a call
+is given, such as `sys->read(sys->fildes(0), …)`'s FD, which only the call's frame holds, is still
+reachable when a collection runs while the call is parked on host I/O (H8), and its finalizer is
+not told until the call has returned. `tools/native-frames.sh` makes `DisVM/NativeFrames.cs` from
+a 32-bit and a 64-bit Inferno tree for `$Sys`, `$Math`, `$Draw`, `$Crypt`, `$IPints` and
+`$Keyring`. A function of variable arguments (size 0, as `print`) has its frame made by the caller
+with a type of its own. A function the tables do not have, such as a host's own, gets a frame wide
+enough for any call whose arguments a collection does not see: a host that parks in one should not
+rely on an argument alone to keep an object alive.
+
+Test: `HostingTests` H16, in both word sizes and both run loops.
+
+## Exceptions across modules
+
+An exception raised in a module a Prog called into, and not caught there, is caught by the
+caller's handler with the caller's module data, as `RET` would have restored it: Inferno's `sh`
+catches what `std`'s `raise` builtin raises this way.
+
+Test: `HostingTests.AnExceptionRaisedInALoadedModuleIsCaughtByItsCaller`, with purgatorio's
+`raisetest` fixture and the output Inferno's emu gives, in both word sizes.
+
 ## Later
 
 Each comes with the Fog slice that first needs it (Fog's Dis.md, items 2 to 6):
 
-* H5. A per-Prog host slot, given to a spawned Prog from the spawning one (Fog slice 3), and the
-  error string kept per Prog with it.
-* H6. A Prog id source the host supplies (Fog slice 3).
-* H8. An FD finalizer: the host is told when a `ref FD` becomes unreachable (Fog slice 4).
 * H9. Marshaling helpers for lists, tuples and `Sys->Dir` (Fog slice 2).
 
 ## Tests

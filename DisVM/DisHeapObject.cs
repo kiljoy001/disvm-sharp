@@ -121,6 +121,10 @@ public sealed class DisFd : DisHeapObject
     }
 
     public int Fd { get; }
+
+    /// <summary>What the host keeps for the descriptor, such as the group it is open in (docs/HOSTING.md H8).</summary>
+    public object? Host { get; set; }
+
     public bool Readable { get; }
     public bool Writable { get; }
     public Stream? Stream { get; }

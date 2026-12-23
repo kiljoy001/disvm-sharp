@@ -710,4 +710,549 @@ public class HostingTests
         Assert.Equal("killed", r.Status);
         Assert.Equal("", output.ToString());
     }
+
+    // ---------- H11, H12: a Prog's host slot, error string and id ----------
+
+    // The same three links as Program's: nap(n) makes the running Prog's host object and error
+    // string n and "e{n}", mark records what the running Prog holds, and park waits on the host's
+    // task, recording in its completion what the running Prog holds and setting its error string.
+    private sealed class ProgHost
+    {
+        public readonly List<(int Id, object? Host, string Error)> Marks = new();
+        public (int Id, object? Host)? Completion;
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly ManualResetEventSlim Parked = new();
+
+        public DisNativeModule Module() => new DisNativeModule("Host")
+            .Export("nap", (vm, frame) =>
+            {
+                int n = vm.ReadArgWord(frame, 0);
+                vm.ProgHost = n;
+                vm.LastError = $"e{n}";
+            })
+            .Export("mark", (vm, frame) => Marks.Add((vm.CurrentProgId, vm.ProgHost, vm.LastError)))
+            .Export("park", (vm, frame) =>
+            {
+                vm.BlockCurrentOn(Release.Task, () =>
+                {
+                    Completion = (vm.CurrentProgId, vm.ProgHost);
+                    vm.LastError = "parked";
+                });
+                Parked.Set();
+            });
+    }
+
+    // A host object that counts its holders.
+    private sealed class Counted : IDisProgHost
+    {
+        public int Shares, Releases;
+
+        public object Share(int id)
+        {
+            Shares++;
+            return this;
+        }
+
+        public void Ended(string module, string status) => Releases++;
+    }
+
+    private static DisVm ProgVm(WordSize ws, ProgHost host)
+    {
+        var vm = new DisVm(ws) { EndWithLastProg = true };
+        vm.RegisterNativeModule(host.Module());
+        return vm;
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H11_1_H11_2_ASpawnedProgStartsWithItsSpawnersSlotAndAnEmptyErrorString(WordSize ws)
+    {
+        var host = new ProgHost();
+        var p = new Program(ws);
+        p.Call(Nap, 7);                         // 0-3
+        p.Spawn(10);                            // 4, 5
+        p.Call(Mark);                           // 6-8
+        p.B.Ret();                              // 9
+        Assert.Equal(10, p.B.InstructionCount);
+        p.Call(Mark);                           // the child: marks, makes its slot 9, marks
+        p.Call(Nap, 9);
+        p.Call(Mark);
+        p.B.Ret();
+        var r = ProgVm(ws, host).Run(p.Build());
+        Assert.Equal("", r.Status);
+        var byProg = host.Marks.GroupBy(m => m.Id).ToDictionary(g => g.Key, g => g.Select(m => (m.Host, m.Error)).ToArray());
+        Assert.Equal(new (object?, string)[] { (7, "e7") }, byProg[0]);
+        Assert.Equal(new (object?, string)[] { (7, ""), (9, "e9") }, byProg[1]);
+    }
+
+    [Fact]
+    public void H11_1_OutsideARunTheSlotIsNullAndSettingItIsIgnored()
+    {
+        var vm = new DisVm(WordSize.Bits64) { ProgHost = 3 };
+        Assert.Null(vm.ProgHost);
+        Assert.Equal(-1, vm.CurrentProgId);
+    }
+
+    [Fact]
+    public void H11_2_AnErrorStringSetOutsideARunIsTheFirstProgs()
+    {
+        var host = new ProgHost();
+        var p = new Program(WordSize.Bits64);
+        p.Call(Mark);
+        p.B.Ret();
+        var vm = ProgVm(WordSize.Bits64, host);
+        vm.LastError = "before";
+        vm.Run(p.Build());
+        Assert.Equal("before", Assert.Single(host.Marks).Error);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H11_3_ACountingSlotIsSharedWithEachSpawnedProgAndReleasedAsEachEnds(WordSize ws)
+    {
+        var counted = new Counted();
+        int held = 0;
+        var p = new Program(ws);
+        p.Call(Nap, 0);                         // 0-3: the slot becomes the counter
+        p.Spawn(9);                             // 4, 5
+        p.Spawn(9);                             // 6, 7
+        p.B.Ret();                              // 8
+        Assert.Equal(9, p.B.InstructionCount);
+        p.Call(Mark);                           // each child
+        p.B.Ret();
+        var vm = new DisVm(ws) { EndWithLastProg = true };
+        vm.RegisterNativeModule(new DisNativeModule("Host")
+            .Export("nap", (v, f) => v.ProgHost = counted)
+            .Export("mark", (v, f) => held += ReferenceEquals(counted, v.ProgHost) ? 1 : 0)
+            .Export("park", (v, f) => { }));
+        var r = vm.Run(p.Build());
+        Assert.Equal("", r.Status);
+        Assert.Equal(2, held);
+        Assert.Equal(2, counted.Shares);
+        Assert.Equal(3, counted.Releases);
+    }
+
+    [Fact]
+    public void H11_3_AProgEndedByAFaultReleasesItsSlot()
+    {
+        var counted = new Counted();
+        var p = new Program(WordSize.Bits64);
+        p.Call(Nap, 0);                         // 0-3
+        p.Spawn(7);                             // 4, 5
+        p.B.Ret();                              // 6
+        Assert.Equal(7, p.B.InstructionCount);
+        p.Raise();                              // the child raises and is not caught
+        p.B.Ret();
+        var vm = new DisVm(WordSize.Bits64) { EndWithLastProg = true };
+        vm.RegisterNativeModule(new DisNativeModule("Host")
+            .Export("nap", (v, f) => v.ProgHost = counted)
+            .Export("mark", (v, f) => { })
+            .Export("park", (v, f) => { }));
+        vm.Run(p.Build());
+        Assert.Single(vm.Faults);
+        Assert.Equal((1, 2), (counted.Shares, counted.Releases));
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public async Task H11_4_AParkedProgsCompletionRunsAsThatProg(WordSize ws)
+    {
+        var host = new ProgHost();
+        var p = new Program(ws);
+        p.Spawn(10);                            // 0, 1
+        p.Call(Nap, 7);                         // 2-5
+        p.Call(Mark);                           // 6-8: main marks and ends while the child is parked
+        p.B.Ret();                              // 9
+        Assert.Equal(10, p.B.InstructionCount);
+        p.Call(Nap, 9);                         // the child: slot 9, parks, marks
+        p.Call(Park);
+        p.Call(Mark);
+        p.B.Ret();
+        var vm = ProgVm(ws, host);
+        var run = Task.Run(() => vm.Run(p.Build()));
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        host.Release.SetResult();
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("", r.Status);
+        Assert.Equal((1, (object?)9), host.Completion);
+        Assert.Contains((0, (object?)7, "e7"), host.Marks);
+        Assert.Contains((1, (object?)9, "parked"), host.Marks);
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H12_TheHostNumbersEveryProg(WordSize ws)
+    {
+        var host = new ProgHost();
+        int next = 0;
+        var vm = ProgVm(ws, host);
+        vm.ProgIds = () => next += 100;
+        var q = new Program(ws);
+        q.Spawn(6);                             // 0, 1
+        q.Call(Mark);                           // 2-4
+        q.B.Ret();                              // 5
+        Assert.Equal(6, q.B.InstructionCount);
+        q.Call(Mark);
+        q.B.Ret();
+        vm.Run(q.Build());
+        Assert.Equal(new[] { 100, 200 }, host.Marks.Select(m => m.Id).Order());
+    }
+
+    // ---------- H13: load of $self ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void H13_LoadOfSelfIsTheRunningModuleSharingItsData(WordSize ws)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(ws) { ModuleSource = _ => throw new IOException("never asked") };
+        vm.RegisterNativeModule(HostSys(output));
+        var r = vm.Run(DisModule.Load(SysPath($"selftest{Bits(ws)}.dis"), ws), 1_000_000, ["selftest"]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal("42\n41\nother: module not built-in\n", output.ToString());
+    }
+
+    // ---------- H14: Prog groups and kills ----------
+
+    // Every Prog holds the same recorder, which keeps each holder's end.
+    private sealed class Recorder : IDisProgHost
+    {
+        public readonly List<(string Module, string Status)> Ends = new();
+
+        public readonly List<int> Shared = new();
+
+        public object Share(int id)
+        {
+            lock (Shared) Shared.Add(id);
+            return this;
+        }
+
+        public void Ended(string module, string status)
+        {
+            lock (Ends) Ends.Add((module, status));
+        }
+    }
+
+    // nap makes the running Prog a group of its own, mark records its id and group, and park waits
+    // on a task of its own, counting the parked.
+    private sealed class GroupHost
+    {
+        public readonly List<(int Id, int Group)> Marks = new();
+        public readonly Dictionary<int, TaskCompletionSource> Parks = new();
+        public readonly CountdownEvent Parked;
+
+        public GroupHost(int parks) => Parked = new CountdownEvent(parks);
+
+        public TaskCompletionSource Park(int id)
+        {
+            lock (Parks)
+            {
+                if (!Parks.TryGetValue(id, out var tcs))
+                    Parks[id] = tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return tcs;
+            }
+        }
+
+        public DisNativeModule Module() => new DisNativeModule("Host")
+            .Export("nap", (vm, frame) => vm.NewProgGroup())
+            .Export("mark", (vm, frame) =>
+            {
+                lock (Marks) Marks.Add((vm.CurrentProgId, vm.CurrentProgGroup));
+            })
+            .Export("park", (vm, frame) =>
+            {
+                vm.BlockCurrentOn(Park(vm.CurrentProgId).Task, () => { });
+                Parked.Signal();
+            });
+    }
+
+    // main spawns X and Y and returns; X parks, then marks; Y makes a group, spawns Z, parks and
+    // marks; Z marks, parks and marks. Ids: main 0, X 1, Y 2, Z 3.
+    private static DisModule Groups(WordSize ws)
+    {
+        var p = new Program(ws);
+        p.Spawn(5);                             // 0, 1: X
+        p.Spawn(12);                            // 2, 3: Y
+        p.B.Ret();                              // 4
+        Assert.Equal(5, p.B.InstructionCount);
+        p.Call(Park);                           // X: 5-7
+        p.Call(Mark);                           // 8-10
+        p.B.Ret();                              // 11
+        Assert.Equal(12, p.B.InstructionCount);
+        p.Call(Nap, 0);                         // Y: 12-15, a group of its own
+        p.Spawn(25);                            // 16, 17: Z
+        p.Call(Park);                           // 18-20
+        p.Call(Mark);                           // 21-23
+        p.B.Ret();                              // 24
+        Assert.Equal(25, p.B.InstructionCount);
+        p.Call(Mark);                           // Z: 25-27
+        p.Call(Park);                           // 28-30
+        p.Call(Mark);                           // 31-33
+        p.B.Ret();
+        return p.Build();
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H14_AGroupKillEndsTheGroupsProgsParkedOnTheHostAndNoOthers(WordSize ws, bool async)
+    {
+        var host = new GroupHost(3);
+        var recorder = new Recorder();
+        var vm = new DisVm(ws) { EndWithLastProg = true, FirstProgHost = recorder };
+        vm.RegisterNativeModule(host.Module());
+        var m = Groups(ws);
+        var run = Start(vm, m, async);
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        vm.KillProgGroup(2);
+        host.Park(1).SetResult();
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("", r.Status);
+        Assert.False(r.Killed);
+        Assert.Equal(new[] { (1, 0), (3, 2) }, host.Marks.Order());
+        Assert.Equal(new[] { "", "", "killed", "killed" }, recorder.Ends.Select(e => e.Status).Order());
+        Assert.Equal(new[] { 0, 1, 2, 3 }, recorder.Shared.Order());
+        Assert.All(recorder.Ends, e => Assert.Equal(m.Name, e.Module));
+    }
+
+    [Fact]
+    public async Task H14_AKillEndsOneProgAndItsCompletionNeverRuns()
+    {
+        var host = new ProgHost();
+        var p = new Program(WordSize.Bits64);
+        p.Spawn(3);                             // 0, 1
+        p.B.Ret();                              // 2
+        p.Call(Park);                           // the child: 3-5
+        p.Call(Mark);
+        p.B.Ret();
+        var vm = ProgVm(WordSize.Bits64, host);
+        var run = Task.Run(() => vm.Run(p.Build()));
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        vm.KillProg(1);
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        host.Release.SetResult();
+        Assert.Equal("", r.Status);
+        Assert.Null(host.Completion);
+        Assert.Empty(host.Marks);
+    }
+
+    // park waits on one task for every Prog, as a host that hands out Task.CompletedTask or a
+    // cached result does; mark records who ran on.
+    private sealed class SharedTaskHost
+    {
+        public readonly List<int> Marks = new();
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly CountdownEvent Parked = new(2);
+
+        public DisNativeModule Module() => new DisNativeModule("Host")
+            .Export("nap", (vm, frame) => { })
+            .Export("mark", (vm, frame) =>
+            {
+                lock (Marks) Marks.Add(vm.CurrentProgId);
+            })
+            .Export("park", (vm, frame) =>
+            {
+                vm.BlockCurrentOn(Release.Task, () => { });
+                Parked.Signal();
+            });
+    }
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H15_TwoProgsParkedOnOneTaskBothRunOn(WordSize ws, bool async)
+    {
+        var host = new SharedTaskHost();
+        var p = new Program(ws);
+        p.Spawn(9);                             // 0, 1
+        p.Call(Park);                           // 2-4
+        p.Call(Mark);                           // 5-7
+        p.B.Ret();                              // 8
+        Assert.Equal(9, p.B.InstructionCount);
+        p.Call(Park);                           // the child: 9-11
+        p.Call(Mark);                           // 12-14
+        p.B.Ret();
+        var vm = new DisVm(ws) { EndWithLastProg = true };
+        vm.RegisterNativeModule(host.Module());
+        var run = Start(vm, p.Build(), async);
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        host.Release.SetResult();
+        var r = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("", r.Status);
+        Assert.Equal(new[] { 0, 1 }, host.Marks.Order());
+    }
+
+    [Fact]
+    public void H14_AKillOfNoProgOrOutsideARunDoesNothing()
+    {
+        var host = new ProgHost();
+        var vm = ProgVm(WordSize.Bits64, host);
+        vm.KillProg(0);
+        vm.KillProgGroup(0);
+        var p = new Program(WordSize.Bits64);
+        p.Call(Mark);
+        p.B.Ret();
+        var r = vm.Run(p.Build());
+        Assert.Equal("", r.Status);
+        Assert.Single(host.Marks);
+    }
+
+    [Fact]
+    public void H14_AKilledFirstProgEndsTheRunWithoutEndWithLastProg()
+    {
+        var host = new ProgHost();
+        var vm = new DisVm(WordSize.Bits64);
+        vm.RegisterNativeModule(host.Module());
+        var p = new Program(WordSize.Bits64);
+        p.Call(Park);
+        p.B.Ret();
+        var run = Task.Run(() => vm.Run(p.Build()));
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        vm.KillProg(0);
+        var r = run.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Assert.Equal("killed", r.Status);
+    }
+
+    [Fact]
+    public void H11_3_AProgsEndTellsItsModuleAndTheExceptionItRaised()
+    {
+        var recorder = new Recorder();
+        var p = new Program(WordSize.Bits64);
+        p.Spawn(3);                             // 0, 1
+        p.B.Ret();                              // 2
+        p.Raise();                              // the child raises fail:x
+        p.B.Ret();
+        var vm = new DisVm(WordSize.Bits64) { EndWithLastProg = true, FirstProgHost = recorder };
+        vm.RegisterNativeModule(new ProgHost().Module());
+        var m = p.Build();
+        vm.Run(m);
+        Assert.Equal(new[] { (m.Name, ""), (m.Name, "fail:x") }, recorder.Ends.Order());
+    }
+
+    // ---------- numbers at the start of a string, as Inferno's emu reads them ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public void StringConversionsReadTheNumberAtTheStartAsEachEmuDoes(WordSize ws)
+    {
+        var output = new StringWriter();
+        var vm = new DisVm(ws);
+        vm.RegisterNativeModule(HostSys(output));
+        var r = vm.Run(DisModule.Load(SysPath($"cvttest{Bits(ws)}.dis"), ws), 1_000_000, ["cvttest"]);
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal(File.ReadAllText(SysPath($"cvttest{Bits(ws)}.expected")), output.ToString());
+    }
+
+    // ---------- H8: an FD finalizer ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H8_AnFdDroppedWhileTheRunWaitsIsToldToTheHost(WordSize ws, bool async)
+    {
+        // mark makes an FD nothing keeps; park waits on a task only the finalizer completes.
+        var told = new List<int>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new DisVm(ws)
+        {
+            FdUnreachable = fd =>
+            {
+                told.Add(fd.Fd);
+                release.TrySetResult();
+            },
+        };
+        vm.RegisterNativeModule(new DisNativeModule("Host")
+            .Export("nap", (v, f) => { })
+            .Export("mark", (v, f) => v.Heap.NewFd(7, true, true).Host = "mine")
+            .Export("park", (v, f) => v.BlockCurrentOn(release.Task, () => { })));
+        var p = new Program(ws);
+        p.Call(Mark);
+        p.Call(Park);
+        p.B.Ret();
+        var r = await Start(vm, p.Build(), async).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("", r.Status);
+        Assert.Equal([7], told);
+    }
+
+    [Fact]
+    public void H8_WithoutAFinalizerNoCollectionWaitsOnTheDelay()
+    {
+        var host = new Host();
+        var vm = Vm(WordSize.Bits64, host);
+        int before = vm.Heap.CollectionCount;
+        var p = new Program(WordSize.Bits64);
+        p.Call(Park);
+        p.B.Ret();
+        var run = Task.Run(() => vm.Run(p.Build()));
+        Assert.True(host.Parked.Wait(TimeSpan.FromSeconds(30)));
+        Thread.Sleep(50);
+        host.Release.SetResult();
+        run.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+        Assert.Equal(before, vm.Heap.CollectionCount);
+    }
+
+    // ---------- H16: a parked native call's frame ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32, false)]
+    [InlineData(WordSize.Bits64, false)]
+    [InlineData(WordSize.Bits32, true)]
+    [InlineData(WordSize.Bits64, true)]
+    public async Task H16_AnFdOnlyAParkedCallHoldsStaysOpenUntilTheCallReturns(WordSize ws, bool async)
+    {
+        // read parks until the run has collected while waiting on it; fildes's FD is held only in
+        // read's frame, so a frame without Sys->read's pointer map loses it to that collection.
+        var told = new List<int>();
+        var collected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool openWhenRead = false;
+        DisVm? vm = null;
+        vm = new DisVm(ws)
+        {
+            FdUnreachable = fd => told.Add(fd.Fd),
+        };
+        vm.RegisterNativeModule(new DisNativeModule("Sys")
+            .Export("fildes", SysNative.Signatures["fildes"], (v, f) => v.SetReturnHandle(f, v.Heap.NewFd(v.ReadArgWord(f, 0), true, false).Handle))
+            .Export("read", SysNative.Signatures["read"], (v, f) =>
+            {
+                int collections = v.Heap.CollectionCount;
+                Task parked = Task.Run(async () =>
+                {
+                    while (vm!.Heap.CollectionCount == collections)
+                        await Task.Delay(1);
+                });
+                v.BlockCurrentOn(parked, () =>
+                {
+                    openWhenRead = v.ReadArgRef(f, 0) is DisFd { Handle: >= 0 } && told.Count == 0;
+                    v.SetReturnWord(f, 0);
+                });
+            }));
+        var module = DisModule.Load(SysPath($"parkedfd{Bits(ws)}.dis"), ws);
+        var r = await (async ? vm.RunAsync(module, 10_000_000, ["parkedfd"]) : Task.Run(() => vm.Run(module, 10_000_000, ["parkedfd"]))).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.True(openWhenRead);
+    }
+
+    // ---------- exceptions across modules, as sh catches std's raise ----------
+
+    [Theory]
+    [InlineData(WordSize.Bits32)]
+    [InlineData(WordSize.Bits64)]
+    public async Task AnExceptionRaisedInALoadedModuleIsCaughtByItsCaller(WordSize ws)
+    {
+        var source = new Source { Reply = _ => Task.FromResult(File.ReadAllBytes(SysPath($"raiselib{Bits(ws)}.dis"))) };
+        var output = new StringWriter();
+        var vm = SourceVm(ws, source, output);
+        var r = await Task.Run(() => vm.Run(DisModule.Load(SysPath($"raisetest{Bits(ws)}.dis"), ws), 10_000_000, ["raisetest"])).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(r.ExitCode == 0, r.ExitMessage);
+        Assert.Equal(File.ReadAllText(SysPath("raisetest.expected")), output.ToString());
+    }
 }

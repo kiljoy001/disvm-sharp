@@ -48,12 +48,37 @@ internal sealed class DisProcess
         Pc = pc;
     }
 
+    private ProcessState _state = ProcessState.Ready;
+
     public int Id { get; }
     public DisModule Module { get; set; }
     public byte[] Mp { get; set; }
     public DisFrame Frame { get; set; }
     public int Pc { get; set; }
-    public ProcessState State { get; set; } = ProcessState.Ready;
+
+    // The Prog's state; the first change to Done tells Ended (docs/HOSTING.md H11.3).
+    public ProcessState State
+    {
+        get => _state;
+        set
+        {
+            bool ending = value == ProcessState.Done && _state != ProcessState.Done;
+            _state = value;
+            if (ending) Ended?.Invoke(this);
+        }
+    }
+
+    // What the host keeps for this Prog, and its error string (docs/HOSTING.md H11).
+    public object? Host { get; set; }
+    public string Error { get; set; } = "";
+    public Action<DisProcess>? Ended { get; set; }
+
+    // Why the Prog ended, as progexit's estr gives it: "" for a return or exit, the exception's
+    // text, or "killed" (docs/HOSTING.md H11.3, H14).
+    public string ExitStatus { get; set; } = "";
+
+    // The Prog group a group kill ends: its spawner's, or its own id once it makes a new one.
+    public int Group { get; set; }
 
     // Blocked channel operation state.
     public DisChannel? Channel { get; set; }
