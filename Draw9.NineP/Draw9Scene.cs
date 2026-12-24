@@ -16,6 +16,32 @@ public sealed class Draw9Scene
     public int MapH { get; private set; }
     public string[] MapRows { get; private set; } = [];
     public string[] Party { get; private set; } = [];
+
+    /// <summary>The whole party's hit points in a battle, fallen members counting 0.</summary>
+    public int PartyHp { get; private set; }
+
+    /// <summary>The most hit points the whole party could have; 0 when no hp line came.</summary>
+    public int PartyHpMax { get; private set; }
+
+    /// <summary>
+    /// The burden a dungeon floor shows, as the chronicle's slug ("rust-choir"),
+    /// so the floor is dressed for what was sealed there; "" when none came.
+    /// </summary>
+    public string Burden { get; private set; } = "";
+
+    /// <summary>The town's trouble, as the chronicle gives it ("ash-well"), or "" for none.</summary>
+    public string Town { get; private set; } = "";
+
+    /// <summary>
+    /// Where the town's people and landmarks stand, as its streets put them: a name
+    /// ("npc:town-gate", "well", "barn") and the cells it covers, x..x2 by y..y2.
+    /// </summary>
+    public IReadOnlyList<ScenePlace> Places => _places;
+
+    private readonly List<ScenePlace> _places = [];
+
+    /// <summary>The most places one scene keeps.</summary>
+    public const int MaxPlaces = 64;
     private int _mapRow;
     public string DropKind { get; private set; } = "";
     public string[] DropRows { get; private set; } = [];
@@ -56,6 +82,68 @@ public sealed class Draw9Scene
                     // per-write drift state resets here.
                     _leaks.Clear();
                     Party = [];
+                    PartyHp = 0;
+                    PartyHpMax = 0;
+                    Burden = "";
+                    Town = "";
+                    _places.Clear();
+                    break;
+                }
+
+                case "place" when p.Length >= 6:
+                {
+                    // A name of lower-case letters, digits, '-' and ':', and four
+                    // cells on the map, the second corner not before the first.
+                    string nm = p[1];
+                    if (nm.Length > 32 || !nm.All(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or ':'))
+                        break;
+                    var n = new int[4];
+                    bool ok = true;
+                    for (int i = 0; i < 4 && ok; i++)
+                        ok = int.TryParse(p[2 + i], NumberStyles.None, CultureInfo.InvariantCulture, out n[i]) && n[i] < 256;
+                    if (!ok || n[2] < n[0] || n[3] < n[1] || _places.Count >= MaxPlaces)
+                        break;
+                    _places.Add(new ScenePlace(nm, n[0], n[1], n[2], n[3]));
+                    changed = true;
+                    break;
+                }
+
+                case "town" when p.Length >= 2:
+                {
+                    // A slug, like the burden's.
+                    string tw = p[1];
+                    if (tw.Length <= 32 && tw.All(ch => ch is (>= 'a' and <= 'z') or '-'))
+                    {
+                        Town = tw;
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "burden" when p.Length >= 2:
+                {
+                    // A slug: lower-case letters and hyphens, short.
+                    string b = p[1];
+                    if (b.Length <= 32 && b.All(ch => ch is (>= 'a' and <= 'z') or '-'))
+                    {
+                        Burden = b;
+                        changed = true;
+                    }
+                    break;
+                }
+
+                case "hp" when p.Length >= 3:
+                {
+                    if (int.TryParse(p[1], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int hp) &&
+                        int.TryParse(p[2], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int max) &&
+                        max > 0)
+                    {
+                        PartyHpMax = max;
+                        PartyHp = Math.Clamp(hp, 0, max);
+                        changed = true;
+                    }
                     break;
                 }
 
@@ -191,3 +279,6 @@ public sealed class Draw9Scene
 
     private static int M(float v) => (int)MathF.Round(v * 1000f);
 }
+
+/// <summary>One place in a town scene: what stands there, and the cells it covers.</summary>
+public sealed record ScenePlace(string Name, int X, int Y, int X2, int Y2);
