@@ -19,6 +19,7 @@ public sealed class DisVm
     private readonly Dictionary<int, DisFrame> _frames = new();
     private int _nextGcLive = 32768;
     private readonly Dictionary<int, (byte[] Buffer, int Offset)> _addresses = new();
+    internal int AddressCount => _addresses.Count;
     private readonly byte[] _immS = new byte[8];
     private readonly byte[] _immM = new byte[8];
     private int _nextAddress = 0x10000000;
@@ -271,7 +272,7 @@ public sealed class DisVm
                 _ready.Enqueue(p);
             }
 
-            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096 || _addresses.Count >= 65536)
             {
                 CollectGarbage();
                 _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
@@ -551,7 +552,7 @@ public sealed class DisVm
                 _ready.Enqueue(p);
             }
 
-            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096)
+            if (Heap.LiveCount >= _nextGcLive || _frames.Count >= 4096 || _addresses.Count >= 65536)
             {
                 CollectGarbage();
                 _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
@@ -619,6 +620,50 @@ public sealed class DisVm
             if (!liveFrames.Contains(fh)) dead.Add(fh);
         foreach (int fh in dead)
             _frames.Remove(fh);
+        PruneDeadAddresses(raw);
+    }
+
+    private void PruneDeadAddresses(List<(byte[] Data, DisTypeDescriptor Type)> raw)
+    {
+        if (_addresses.Count == 0) return;
+        var liveAddrs = new HashSet<int>();
+        void ScanBuffer(byte[] data, int offset, int length)
+        {
+            int stride = Layout.WordBytes;
+            int end = Math.Min(data.Length, offset + length) - stride;
+            for (int pos = offset; pos <= end; pos += stride)
+            {
+                long v = stride == 4
+                    ? System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(pos, 4))
+                    : System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(pos, 8));
+                if (v >= 0x10000000 && v < _nextAddress && _addresses.ContainsKey((int)v))
+                    liveAddrs.Add((int)v);
+            }
+        }
+        foreach (var (data, _) in raw)
+            ScanBuffer(data, 0, data.Length);
+        foreach (var obj in Heap.LiveObjects())
+        {
+            switch (obj)
+            {
+                case DisAdt a:
+                    ScanBuffer(a.Data, 0, a.Data.Length);
+                    break;
+                case DisArray a:
+                    ScanBuffer(a.Data, a.Offset, a.Length * a.ElementType.Size);
+                    break;
+                case DisList l:
+                    if (l.HeadData is not null)
+                        ScanBuffer(l.HeadData, 0, l.HeadData.Length);
+                    break;
+            }
+        }
+        if (liveAddrs.Count == _addresses.Count) return;
+        var deadAddrs = new List<int>(_addresses.Count - liveAddrs.Count);
+        foreach (int tok in _addresses.Keys)
+            if (!liveAddrs.Contains(tok)) deadAddrs.Add(tok);
+        foreach (int tok in deadAddrs)
+            _addresses.Remove(tok);
     }
 
     /// <summary>

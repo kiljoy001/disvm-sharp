@@ -1,0 +1,22 @@
+{
+  "stryker-config": {
+    "configuration": "Release",
+    "project": "DisVM.csproj",
+    "test-projects": [
+      "DisVM.Tests.csproj"
+    ],
+    "mutate": [
+      "**/*.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName!~ProbeModuleNames&FullyQualifiedName!~CompatibilitySweepTests&FullyQualifiedName!~JsvmIntegrationTests",
+    "mutation-level": "Standard",
+    "additional-timeout": 5000,
+    "thresholds": {
+      "high": 100,
+      "low": 100,
+      "break": 100
+    },
+    "concurrency": 8,
+    "timeout-ratio": 2
+  }
+}

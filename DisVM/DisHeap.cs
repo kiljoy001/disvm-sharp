@@ -175,6 +175,14 @@ public sealed class DisHeap
         LiveCount = live;
     }
 
+    /// <summary>Enumerate all currently live heap objects.</summary>
+    public IEnumerable<DisHeapObject> LiveObjects()
+    {
+        for (int i = 0; i < _slots.Count; i++)
+            if (_slots[i] is { } obj)
+                yield return obj;
+    }
+
     /// <summary>All handles reachable from an object, in descriptor order.</summary>
     public IEnumerable<int> References(DisHeapObject obj)
     {
