@@ -46,6 +46,26 @@ public sealed class DuplexPipeStreamTests
     }
 
     [Fact]
+    public async Task Writers_wait_their_turn_while_a_large_write_is_held_back()
+    {
+        var (client, server) = DuplexPipeStream.CreatePair();
+        // More than a pipe holds before it makes its writer wait.
+        var large = new byte[200_000];
+        Array.Fill(large, (byte)1);
+        var first = client.WriteAsync(large).AsTask();
+        var second = client.WriteAsync(new byte[] { 2, 2, 2 }).AsTask();
+        var flush = client.FlushAsync();
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.False(flush.IsCompleted);
+
+        var all = new byte[large.Length + 3];
+        await server.ReadExactlyAsync(all).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(first, second, flush).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(large.Concat(new byte[] { 2, 2, 2 }), all);
+    }
+
+    [Fact]
     public async Task Dispose_and_dispose_async_end_the_peer_read()
     {
         var (client, server) = DuplexPipeStream.CreatePair();

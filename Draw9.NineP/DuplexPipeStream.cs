@@ -9,6 +9,11 @@ public sealed class DuplexPipeStream : Stream
     private readonly PipeReader _reader;
     private readonly PipeWriter _writer;
 
+    // A pipe makes its writer wait once enough is unread, and refuses a second
+    // writer meanwhile.  A 9P client's requests come from many processes, so
+    // each waits for the one before it, as on a socket.
+    private readonly SemaphoreSlim _turn = new(1, 1);
+
     private DuplexPipeStream(PipeReader reader, PipeWriter writer)
     {
         _reader = reader;
@@ -65,14 +70,32 @@ public sealed class DuplexPipeStream : Stream
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer,
         CancellationToken cancellationToken = default)
     {
-        await _writer.WriteAsync(buffer, cancellationToken);
+        await _turn.WaitAsync(cancellationToken);
+        try
+        {
+            await _writer.WriteAsync(buffer, cancellationToken);
+        }
+        finally
+        {
+            _turn.Release();
+        }
     }
 
-    public override Task FlushAsync(CancellationToken cancellationToken) =>
-        _writer.FlushAsync(cancellationToken).AsTask();
+    public override async Task FlushAsync(CancellationToken cancellationToken)
+    {
+        await _turn.WaitAsync(cancellationToken);
+        try
+        {
+            await _writer.FlushAsync(cancellationToken);
+        }
+        finally
+        {
+            _turn.Release();
+        }
+    }
 
     public override void Flush() =>
-        _writer.FlushAsync().AsTask().GetAwaiter().GetResult();
+        FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
 
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
