@@ -55,6 +55,18 @@ public sealed class DisVm
     public int Quantum { get; set; } = 2048;
 
     /// <summary>
+    /// How <see cref="RunAsync"/> hands control back to its host while Progs
+    /// are still runnable: a browser runs the VM on its one thread, and a long
+    /// run of Dis code (a game's step, a collection) would hold off its frames
+    /// and audio for as long as it lasts. Null (the default) never hands back
+    /// while a Prog is ready, as before.
+    /// </summary>
+    public Func<Task>? YieldToHost { get; set; }
+
+    /// <summary>How long <see cref="RunAsync"/> runs Progs before it calls <see cref="YieldToHost"/>.</summary>
+    public TimeSpan YieldAfter { get; set; } = TimeSpan.FromMilliseconds(8);
+
+    /// <summary>
     /// Creates a VM in the selected 32- or 64-bit Dis mode. Images loaded by
     /// this VM must have been compiled for the same word size.
     /// </summary>
@@ -477,6 +489,7 @@ public sealed class DisVm
         _pc = module.EntryPc;
         _ready.Enqueue(_mainProcess);
 
+        long sliceStart = System.Diagnostics.Stopwatch.GetTimestamp();
         while (!_halted)
         {
             if (StopIfKilled())
@@ -494,6 +507,7 @@ public sealed class DisVm
                 if (_pendingIo.Count > 0)
                 {
                     await WaitForIoOrClockAsync();
+                    sliceStart = System.Diagnostics.Stopwatch.GetTimestamp();
                     continue;
                 }
                 if (!AdvanceClock())
@@ -556,6 +570,14 @@ public sealed class DisVm
             {
                 CollectGarbage();
                 _nextGcLive = Math.Max(32768, Heap.LiveCount * 2);
+            }
+
+            // Stryker disable once Equality : the time run equals YieldAfter only to the tick, so > and >= hand back alike
+            if (YieldToHost is { } yieldToHost
+                && System.Diagnostics.Stopwatch.GetElapsedTime(sliceStart) >= YieldAfter)
+            {
+                await yieldToHost();
+                sliceStart = System.Diagnostics.Stopwatch.GetTimestamp();
             }
         }
 
