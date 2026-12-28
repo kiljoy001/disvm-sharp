@@ -1,0 +1,16 @@
+int 7
+int -42
+int 3
+int 0
+int 0
+int 1215752191
+int -1215752191
+big 12345678901234
+big -9223372036854775808
+big 5
+real 2500
+real -.5
+real 1
+real 0
+real 0
+real 7

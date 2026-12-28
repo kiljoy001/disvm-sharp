@@ -10,7 +10,7 @@ namespace DisVM;
 /// Frames and module data are byte arrays because Dis operands are byte
 /// offsets. Pointer slots hold pointer-sized heap handles; -1 is H.
 /// </summary>
-public sealed class DisVm
+public sealed partial class DisVm
 {
     private const int Nreg = 5; // REGLINK, REGFRAME, REGMOD, REGTYPE, REGRET (isa.h:219-224)
 
@@ -140,6 +140,14 @@ public sealed class DisVm
     /// </summary>
     public string? ModuleRoot { get; set; }
 
+    /// <summary>
+    /// The host's module source (docs/HOSTING.md H7): with it set, <c>load</c> of a path that is
+    /// neither a registered native nor a registered module asks it for the module's bytes and
+    /// parks the Prog until the task completes; <see cref="ModuleRoot"/> and the host's disk are
+    /// never read, and a load that cannot complete gives nil and sets <see cref="LastError"/>.
+    /// </summary>
+    public Func<string, Task<byte[]>>? ModuleSource { get; set; }
+
     internal P9Mount? FindMount(string path)
         => _mounts.FirstOrDefault(m => m.Under(path));
 
@@ -178,6 +186,7 @@ public sealed class DisVm
         _sleeping.Clear();
         _faults.Clear();
         _pendingIo.Clear();
+        _ioOwners.Clear();
         _processes.Clear();
         _nextFrame = FirstFrameHandle;
         _nextPid = 0;
@@ -196,7 +205,7 @@ public sealed class DisVm
                 "(the .dis image was probably compiled for the other word size)");
         var entryFrame = AllocateFrame(entryType, module);
         InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
-        _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
+        _mainProcess = NewProg(null, module, _mp, entryFrame, module.EntryPc);
         _processes.Add(_mainProcess);
         _current = _mainProcess;
         _frame = entryFrame;
@@ -206,6 +215,9 @@ public sealed class DisVm
         while (!_halted)
         {
             if (StopIfKilled())
+                break;
+            ApplyProgKills();
+            if (_halted)
                 break;
             if (_ready.Count == 0)
             {
@@ -257,6 +269,7 @@ public sealed class DisVm
                     var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
                     _faults.Add(fault);
                     ProgFaulted?.Invoke(this, fault);
+                    p.ExitStatus = ex.Value;
                     if (ReferenceEquals(p, _mainProcess))
                     {
                         // Limbo status convention: "fail:" is a failure.
@@ -273,6 +286,7 @@ public sealed class DisVm
                     ProgFaulted?.Invoke(this, fault);
                     if (ReferenceEquals(p, _mainProcess))
                         throw;
+                    p.ExitStatus = ex.Message;
                     p.State = ProcessState.Done; // isolate the fault to this Prog
                 }
                 SaveProcess(p);
@@ -312,6 +326,10 @@ public sealed class DisVm
     {
         DisFrame? frame = _frame;
         int at = pc;
+
+        // The module data of the frame being searched: a frame entered by a call across modules
+        // saved its caller's, which is the caller's own, as RET restores it.
+        byte[] mp = _mp;
         while (frame is not null)
         {
             foreach (DisHandler h in frame.Module.Handlers)
@@ -334,7 +352,7 @@ public sealed class DisVm
 
                 _frame = frame;
                 _module = frame.Module;
-                _mp = frame.Instance?.Mp ?? _mp;
+                _mp = mp;
                 if (h.Eoff >= 0 && h.Eoff + Layout.WordBytes <= frame.Data.Length)
                     Layout.WriteHandle(frame.Data, h.Eoff, Heap.NewString(value).Handle);
                 _pc = target;
@@ -347,6 +365,8 @@ public sealed class DisVm
                 // Stryker disable once Statement : caller is null when the condition holds, so falling through exits the loop
                 break;
             at = frame.SavedPc - 1;
+            if (frame.SavedMp is not null)
+                mp = frame.SavedMp;
             frame = caller;
         }
 
@@ -384,12 +404,25 @@ public sealed class DisVm
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
         }
         var kill = _killSignal.Task;
-        var tasks = new List<Task>(pending) { kill };
-        if (delay is not null) tasks.Add(delay);
-        var winner = await Task.WhenAny(tasks);
-        if (ReferenceEquals(winner, delay))
+        var progKill = ProgKillSignal;
+        var waits = new List<Task>(pending) { kill, progKill };
+        if (delay is not null) waits.Add(delay);
+        if (CollectBeforeWait)
+        {
+            var collect = Task.Delay(FdCollectDelay);
+            if (ReferenceEquals(await Task.WhenAny(Task.WhenAny(waits), collect), collect))
+                CollectGarbage();
+        }
+        var winner = await Task.WhenAny(waits);
+        if (ReferenceEquals(winner, kill) || ReferenceEquals(winner, progKill))
+            return;
+        if (delay is not null && ReferenceEquals(winner, delay))
+        {
             AdvanceClock();
-        else if (_pendingIo.Remove(winner, out var action))
+            return;
+        }
+        _ioOwners.Remove(winner);
+        if (_pendingIo.Remove(winner, out var action))
             action();
     }
 
@@ -404,12 +437,21 @@ public sealed class DisVm
             delay = Task.Delay(TimeSpan.FromMilliseconds(due));
         }
         var kill = _killSignal.Task;
-        var tasks = new List<Task>(pending) { kill };
-        if (delay is not null) tasks.Add(delay);
-        var winner = Task.WhenAny(tasks).GetAwaiter().GetResult();
-        if (ReferenceEquals(winner, delay))
+        var progKill = ProgKillSignal;
+        var waits = new List<Task>(pending) { kill, progKill };
+        if (delay is not null) waits.Add(delay);
+        if (CollectBeforeWait && !Task.WhenAny(waits).Wait(FdCollectDelay))
+            CollectGarbage();
+        var winner = Task.WhenAny(waits).GetAwaiter().GetResult();
+        if (ReferenceEquals(winner, kill) || ReferenceEquals(winner, progKill))
+            return;
+        if (delay is not null && ReferenceEquals(winner, delay))
+        {
             AdvanceClock();
-        else if (_pendingIo.Remove(winner, out var action))
+            return;
+        }
+        _ioOwners.Remove(winner);
+        if (_pendingIo.Remove(winner, out var action))
             action();
     }
 
@@ -465,6 +507,7 @@ public sealed class DisVm
         _sleeping.Clear();
         _faults.Clear();
         _pendingIo.Clear();
+        _ioOwners.Clear();
         _processes.Clear();
         _nextFrame = FirstFrameHandle;
         _nextPid = 0;
@@ -482,7 +525,7 @@ public sealed class DisVm
                 $"entry frame {entryType.Size} bytes is too small for a {WordSize}-bit VM");
         var entryFrame = AllocateFrame(entryType, module);
         InitEntryArguments(entryFrame, args ?? Array.Empty<string>());
-        _mainProcess = new DisProcess(_nextPid++, module, _mp, entryFrame, module.EntryPc);
+        _mainProcess = NewProg(null, module, _mp, entryFrame, module.EntryPc);
         _processes.Add(_mainProcess);
         _current = _mainProcess;
         _frame = entryFrame;
@@ -493,6 +536,9 @@ public sealed class DisVm
         while (!_halted)
         {
             if (StopIfKilled())
+                break;
+            ApplyProgKills();
+            if (_halted)
                 break;
             if (_ready.Count == 0)
             {
@@ -541,6 +587,7 @@ public sealed class DisVm
                     var fault = new DisProgFaultEventArgs(p.Id, inst.Index, inst.Op, ex.Message);
                     _faults.Add(fault);
                     ProgFaulted?.Invoke(this, fault);
+                    p.ExitStatus = ex.Value;
                     if (ReferenceEquals(p, _mainProcess))
                     {
                         _exitCode = ex.Value.StartsWith("fail:", StringComparison.Ordinal) ? 1 : 0;
@@ -555,6 +602,7 @@ public sealed class DisVm
                     _faults.Add(fault);
                     ProgFaulted?.Invoke(this, fault);
                     if (ReferenceEquals(p, _mainProcess)) throw;
+                    p.ExitStatus = ex.Message;
                     p.State = ProcessState.Done;
                 }
                 SaveProcess(p);
@@ -591,6 +639,7 @@ public sealed class DisVm
     /// </summary>
     public void CollectGarbage()
     {
+        _allocationsAtCollect = Heap.Allocations;
         var roots = new List<DisHeapObject?>();
         var raw = new List<(byte[] Data, DisTypeDescriptor Type)>();
         var liveFrames = new HashSet<int>();
@@ -688,6 +737,38 @@ public sealed class DisVm
             _addresses.Remove(tok);
     }
 
+    // A Prog numbered by the host's source, or the VM's own count, holding its spawner's host
+    // object (docs/HOSTING.md H11, H12).
+    private DisProcess NewProg(DisProcess? spawner, DisModule module, byte[] mp, DisFrame frame, int pc)
+    {
+        int id = ProgIds is { } ids ? ids() : _nextPid++;
+        object? from = spawner is null ? FirstProgHost : spawner.Host;
+        object? host = from is IDisProgHost shared ? shared.Share(id) : from;
+        return new DisProcess(id, module, mp, frame, pc)
+        {
+            Host = host,
+            Error = spawner is null ? _error : "",
+            Group = spawner?.Group ?? id,
+            Ended = static ended =>
+            {
+                if (ended.Host is IDisProgHost held)
+                {
+                    ended.Host = null;
+                    held.Ended(ended.Module.Name, ended.ExitStatus);
+                }
+            },
+        };
+    }
+
+    // A task no one else has, done when the given one is, however that ended: its completion reads
+    // how. The object it gives is new, as .NET shares one completed task among equal small results.
+    private static async Task<object> OwnTask(Task task)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (Exception) { }
+        return new object();
+    }
+
     /// <summary>
     /// Park the current Prog on an asynchronous host operation (9P Tread).
     /// The scheduler waits without spinning; the continuation runs on the VM
@@ -697,9 +778,26 @@ public sealed class DisVm
     {
         var p = _current ?? throw new DisRuntimeException("blocking IO outside a process");
         p.State = ProcessState.Io;
-        _pendingIo[task] = () =>
+
+        // Each park waits on a task of its own: a host may hand two Progs one task, as .NET hands
+        // out one cached task for Task.CompletedTask and for small results that complete at once,
+        // and one Prog's park must not take the other's place (docs/HOSTING.md H15).
+        var key = OwnTask(task);
+        _ioOwners[key] = p;
+        _pendingIo[key] = () =>
         {
-            onCompleted();
+            // The completion runs as the parked Prog, so its error string and host slot are the
+            // Prog's own (docs/HOSTING.md H11.4).
+            var running = _current;
+            _current = p;
+            try
+            {
+                onCompleted();
+            }
+            finally
+            {
+                _current = running;
+            }
             p.State = ProcessState.Ready;
             _ready.Enqueue(p);
         };
@@ -934,8 +1032,95 @@ public sealed class DisVm
     /// <summary>Write a native function's real result through its return address.</summary>
     public void SetReturnReal(DisFrame frame, double value) => Layout.WriteReal(ReturnAddress(frame).Buffer!, ReturnAddress(frame).Offset, value);
 
-    /// <summary>Last native error text, used by %r formatting.</summary>
-    public string LastError { get; set; } = "error";
+    /// <summary>
+    /// The running Prog's error string, used by %r formatting; each Prog has its own
+    /// (docs/HOSTING.md H11.2). Outside a Prog it is the VM's.
+    /// </summary>
+    public string LastError
+    {
+        get => _current is { } p ? p.Error : _error;
+        set
+        {
+            if (_current is { } p) p.Error = value;
+            else _error = value;
+        }
+    }
+
+    private string _error = "error";
+
+    /// <summary>
+    /// What the host keeps for the running Prog, such as its environment (docs/HOSTING.md H11.1).
+    /// A spawned Prog starts with its spawner's, shared through <see cref="IDisProgHost.Share"/>
+    /// when the object implements it. Null outside a Prog, and setting it there is ignored.
+    /// </summary>
+    public object? ProgHost
+    {
+        get => _current?.Host;
+        set
+        {
+            if (_current is { } p) p.Host = value;
+        }
+    }
+
+    /// <summary>
+    /// The host object the first Prog of a run starts with (docs/HOSTING.md H11.1): what its
+    /// <see cref="IDisProgHost.Share"/> gives for the first Prog's id when it implements
+    /// <see cref="IDisProgHost"/>, as if it had spawned the first Prog, or else itself.
+    /// </summary>
+    public object? FirstProgHost { get; set; }
+
+    /// <summary>The running Prog's Prog group, or -1 outside a Prog (docs/HOSTING.md H14).</summary>
+    public int CurrentProgGroup => _current?.Group ?? -1;
+
+    /// <summary>
+    /// Makes the running Prog a group of its own, numbered by its id, as pctl(NEWPGRP) does; the
+    /// Progs it spawns afterwards are in it (docs/HOSTING.md H14).
+    /// </summary>
+    public void NewProgGroup()
+    {
+        if (_current is { } p) p.Group = p.Id;
+    }
+
+    /// <summary>
+    /// Ends the Prog with this id, from any thread, as a write of kill to its ctl does: before the
+    /// next quantum, or at once while the run waits for host I/O. A Prog parked on the host is
+    /// ended and its completion never runs. Its status is "killed". An id no running Prog has, or a
+    /// kill outside a run, does nothing (docs/HOSTING.md H14).
+    /// </summary>
+    public void KillProg(int id) => RequestProgKill(id, group: false);
+
+    /// <summary>Ends every Prog of this Prog group, as killgrp does (docs/HOSTING.md H14).</summary>
+    public void KillProgGroup(int group) => RequestProgKill(group, group: true);
+
+    /// <summary>
+    /// Told of each <c>ref FD</c> the heap drops, as Inferno's FD destructor closes the
+    /// descriptor when its last reference goes (docs/HOSTING.md H8). With it set, a run about to
+    /// wait for host I/O that has allocated since its last collection collects first, once no I/O
+    /// has completed within <see cref="FdCollectDelay"/>, so a dropped descriptor is closed while
+    /// the Progs wait, as a pipe's reader waits for its writer's close.
+    /// </summary>
+    public Action<DisFd>? FdUnreachable
+    {
+        get => Heap.FdUnreachable;
+        set => Heap.FdUnreachable = value;
+    }
+
+    /// <summary>How long a run waits for host I/O before collecting for FdUnreachable.</summary>
+    public TimeSpan FdCollectDelay { get; set; } = TimeSpan.FromMilliseconds(2);
+
+    private long _allocationsAtCollect = -1;
+
+    // H8: a collection before a wait that outlasts FdCollectDelay, when something was allocated.
+    private bool CollectBeforeWait => FdUnreachable is not null && Heap.Allocations != _allocationsAtCollect;
+
+    /// <summary>The running Prog's id, or -1 outside a Prog (docs/HOSTING.md H12).</summary>
+    public int CurrentProgId => _current?.Id ?? -1;
+
+    /// <summary>
+    /// Gives the id of each new Prog, the first included, as a kernel numbers its processes
+    /// (docs/HOSTING.md H12). Null numbers them 0, 1, 2 and on, as before.
+    /// </summary>
+    public Func<int>? ProgIds { get; set; }
 
     /// <summary>
     /// When true, the first Prog's normal end ends only that Prog and the run ends with its last
@@ -978,6 +1163,8 @@ public sealed class DisVm
             _running = true;
             _killStatus = null;
             _killSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _progKills.Clear();
+            _progKillSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
@@ -985,6 +1172,95 @@ public sealed class DisVm
     {
         lock (_killLock)
             _running = false;
+    }
+
+    // H14: kills of one Prog or a group, asked from any thread and done by the run loop.
+    private readonly Queue<(int Id, bool Group)> _progKills = new();
+    private TaskCompletionSource _progKillSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Dictionary<Task, DisProcess> _ioOwners = new();
+
+    private void RequestProgKill(int id, bool group)
+    {
+        lock (_killLock)
+        {
+            if (!_running)
+                return;
+            _progKills.Enqueue((id, group));
+            _progKillSignal.TrySetResult();
+        }
+    }
+
+    private Task ProgKillSignal
+    {
+        get
+        {
+            lock (_killLock)
+                return _progKillSignal.Task;
+        }
+    }
+
+    private void ApplyProgKills()
+    {
+        (int Id, bool Group)[] kills;
+        lock (_killLock)
+        {
+            if (_progKills.Count == 0)
+                return;
+            kills = _progKills.ToArray();
+            _progKills.Clear();
+            _progKillSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        foreach (var (id, group) in kills)
+            foreach (var p in _processes.ToArray())
+                if (p.State != ProcessState.Done && (group ? p.Group == id : p.Id == id))
+                    KillOne(p);
+    }
+
+    // killprog: the Prog leaves every queue it waits in and ends with "killed".
+    private void KillOne(DisProcess p)
+    {
+        if (_ready.Contains(p))
+        {
+            var keep = _ready.Where(q => !ReferenceEquals(q, p)).ToArray();
+            _ready.Clear();
+            foreach (var q in keep) _ready.Enqueue(q);
+        }
+        _sleeping.Remove(p);
+        _alts.Remove(p);
+        p.Alt = null;
+        if (p.Channel is { } c)
+        {
+            Drop(c.SendQueue, p);
+            Drop(c.RecvQueue, p);
+            p.Channel = null;
+            p.PendingValue = null;
+            p.RecvBuffer = null;
+        }
+        foreach (var (task, owner) in _ioOwners.ToArray())
+        {
+            if (ReferenceEquals(owner, p))
+            {
+                _ioOwners.Remove(task);
+                _pendingIo.Remove(task);
+            }
+        }
+        p.ExitStatus = "killed";
+        if (ReferenceEquals(p, _mainProcess) && !EndWithLastProg)
+        {
+            _exitCode = 1;
+            _exitMessage = "killed";
+            _halted = true;
+        }
+        p.State = ProcessState.Done;
+    }
+
+    private static void Drop(Queue<DisProcess> queue, DisProcess p)
+    {
+        if (!queue.Contains(p)) return;
+        var keep = queue.Where(q => !ReferenceEquals(q, p)).ToArray();
+        queue.Clear();
+        foreach (var q in keep) queue.Enqueue(q);
     }
 
     // H2: with EndWithLastProg, the run is over when no Prog is left.
@@ -1094,8 +1370,30 @@ public sealed class DisVm
         var ldt = caller.LinkageDescriptors[group];
 
         ModuleInstance instance;
+        if (name == "$self")
+        {
+            // xec.c's iload: the running module itself, linked through the import's descriptor and
+            // sharing the running instance's data (docs/HOSTING.md H13).
+            var self = new List<ModuleLink>();
+            foreach (var import in ldt.Imports)
+            {
+                var ext = caller.ExternalLinks.FirstOrDefault(l => l.Name == import.Name)
+                    ?? throw new DisRuntimeException($"link failed {caller.Name}->{import.Name}() not implemented");
+                var frameType = caller.GetType(ext.DescriptorIndex)
+                    ?? throw new DisRuntimeException($"link {import.Name} has no frame type");
+                self.Add(new ModuleLink(import.Name, frameType, caller, ext.Pc, null));
+            }
+            instance = new ModuleInstance(caller, _mp, self);
+            WrP(Destination(inst), Heap.NewModuleRef(name, instance).Handle);
+            return;
+        }
         if (!_natives.TryGetValue(name, out var native) && name.StartsWith('$'))
             _natives.TryGetValue(name[1..], out native);
+        if (native is null && ModuleSource is { } source && !_modules.ContainsKey(name))
+        {
+            LoadFromSource(source, name, ldt, Destination(inst));
+            return;
+        }
         if (native is not null)
         {
             var links = new List<ModuleLink>();
@@ -1107,7 +1405,7 @@ public sealed class DisVm
                 if (sig != 0 && import.Signature != 0 && sig != import.Signature)
                     throw new DisRuntimeException(
                         $"link typecheck {name}->{import.Name}(): {sig:x}/{import.Signature:x}");
-                links.Add(new ModuleLink(import.Name, NativeFrameType(), caller, 0, fn));
+                links.Add(new ModuleLink(import.Name, NativeFrameType(native.Name, import.Name), caller, 0, fn));
             }
             instance = new ModuleInstance(caller, _mp, links);
         }
@@ -1137,13 +1435,26 @@ public sealed class DisVm
         WrP(Destination(inst), mr.Handle);
     }
 
-    private DisTypeDescriptor NativeFrameType() => new()
+    // A native function's frame is the one Inferno's runtime table gives it, so its arguments are
+    // marked while it is parked on host I/O, as Inferno's frame type keeps them (docs/HOSTING.md
+    // H16). A function the tables do not have, such as a host's own, gets a frame wide enough for
+    // any call, whose arguments a collection does not see.
+    private DisTypeDescriptor NativeFrameType(string module, string function)
     {
-        Id = -1,
-        Size = Math.Max(256, 128 * Layout.WordBytes),
-        PointerMap = Array.Empty<byte>(),
-        FileOffset = 0,
-    };
+        if (NativeFrames.Table.TryGetValue($"{module.TrimStart('$')}.{function}", out var frame))
+        {
+            (int size, byte[] map) = Layout.WordBytes == 4 ? (frame.Size32, frame.Map32) : (frame.Size64, frame.Map64);
+            if (size > 0)
+                return new DisTypeDescriptor { Id = -1, Size = size, PointerMap = map, FileOffset = 0 };
+        }
+        return new DisTypeDescriptor
+        {
+            Id = -1,
+            Size = Math.Max(256, 128 * Layout.WordBytes),
+            PointerMap = Array.Empty<byte>(),
+            FileOffset = 0,
+        };
+    }
 
     /// <summary>IMFRAME: allocate the callee frame advertised by the link.</summary>
     private void MakeModuleFrame(DisInstruction inst)
@@ -2140,8 +2451,7 @@ public sealed class DisVm
                     throw new DisRuntimeException("IMSPAWN target is not a Dis function");
                 var frame = AllocateFrame(link.FrameType, link.Module);
                 frame.Instance = mr.Instance;
-                var child = new DisProcess(
-                    _nextPid++, link.Module, mr.Instance.Mp, frame, link.Pc);
+                var child = NewProg(_current, link.Module, mr.Instance.Mp, frame, link.Pc);
                 _processes.Add(child);
                 _ready.Enqueue(child);
                 return;
@@ -2251,28 +2561,26 @@ public sealed class DisVm
             case Opcode.ICVTCW:
             {
                 int h = RdP(Source(inst));
-                var s = Heap.Resolve(h) as DisString;
-                WrW(Destination(inst), s is null ? 0 :
-                    int.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : 0);
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                // strtol's long is 32 bits in 32-bit emu and 64 in 64-bit emu, whose word keeps
+                // the low 32 bits of what it read.
+                WrW(Destination(inst), s is null ? 0 : WordSize == WordSize.Bits64
+                    ? unchecked((int)StringNumbers.Integer(s.ToString(), long.MinValue, long.MaxValue))
+                    : (int)StringNumbers.Integer(s.ToString(), int.MinValue, int.MaxValue));
                 return;
             }
             case Opcode.ICVTCL:
             {
                 int h = RdP(Source(inst));
-                var s = Heap.Resolve(h) as DisString;
-                WrL(Destination(inst), s is null ? 0 :
-                    long.TryParse(s.ToString(), System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out long v) ? v : 0);
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                WrL(Destination(inst), s is null ? 0 : StringNumbers.Integer(s.ToString(), long.MinValue, long.MaxValue, wrap: WordSize == WordSize.Bits32));
                 return;
             }
             case Opcode.ICVTCF:
             {
                 int h = RdP(Source(inst));
-                var s = Heap.Resolve(h) as DisString;
-                WrF(Destination(inst), s is null ? 0 :
-                    double.TryParse(s.ToString(), System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out double v) ? v : 0);
+                var s = h < 0 ? EmptyString : Heap.Resolve(h) as DisString;
+                WrF(Destination(inst), s is null ? 0 : StringNumbers.Real(s.ToString()));
                 return;
             }
             case Opcode.ISELF:
@@ -2539,7 +2847,7 @@ public sealed class DisVm
                 var childFrame = AllocateFrame(sourceFrame.Type, sourceFrame.Module);
                 Array.Copy(sourceFrame.Data, childFrame.Data, sourceFrame.Data.Length);
                 childFrame.SavedFp = -1;
-                var child = new DisProcess(_nextPid++, sourceFrame.Module, _mp, childFrame, Target(inst));
+                var child = NewProg(_current, sourceFrame.Module, _mp, childFrame, Target(inst));
                 _processes.Add(child);
                 _ready.Enqueue(child);
                 return;

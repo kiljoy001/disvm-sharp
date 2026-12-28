@@ -328,7 +328,7 @@ public sealed class DisVmPollAltAndFinalGapTests
         int h1 = vm.Layout.ReadHandle(r.EntryFrame.Data, O(1));
         Assert.Equal(h0 + 1, h1);
         var nf = typeof(DisVm).GetMethod("NativeFrameType", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var type = (DisTypeDescriptor)nf.Invoke(vm, null)!;
+        var type = (DisTypeDescriptor)nf.Invoke(vm, ["Host", "park"])!;
         Assert.Equal(Math.Max(256, 128 * w), type.Size);
         Assert.Equal(-1, type.Id);
         Assert.Empty(type.PointerMap);
