@@ -69,14 +69,17 @@ public sealed class DisHeap
     public DisString NewString(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return NewStringBytes(System.Text.Encoding.UTF8.GetBytes(value));
+        return Keep(DisString.From(value));
     }
 
+    /// <summary>A string from UTF-8.</summary>
     public DisString NewStringBytes(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        return Add(new DisString((byte[])bytes.Clone()), bytes.Length);
+        return Keep(new DisString(bytes));
     }
+
+    internal DisString Keep(DisString made) => Add(made, made.Size);
 
     public DisList Cons(DisValue head, DisList? tail = null, DisTypeDescriptor? elementType = null)
         => Add(new DisList(head, tail, elementType), Layout.WordBytes * 2);

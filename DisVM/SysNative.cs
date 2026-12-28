@@ -220,7 +220,7 @@ public static class SysNative
                 var b = Encoding.UTF8.GetBytes(s);
                 fd.Stream.Write(b, 0, b.Length);
             }
-            vm.SetReturnWord(frame, s.Length);
+            vm.SetReturnWord(frame, Encoding.UTF8.GetByteCount(s));
         }
 
         public static void Sprint(DisVm vm, DisFrame frame)
@@ -517,18 +517,37 @@ public static class SysNative
             catch (Exception e) { vm.LastError = e.Message; vm.SetReturnWord(frame, -1); }
         }
 
+        // The runs of a string between any of the delimiters, which are runes.
+        private static List<string> Fields(string s, string delims)
+        {
+            var stops = delims.EnumerateRunes().ToHashSet();
+            var fields = new List<string>();
+            int start = 0, at = 0;
+            foreach (var rune in s.EnumerateRunes())
+            {
+                if (stops.Contains(rune))
+                {
+                    if (at > start) fields.Add(s[start..at]);
+                    start = at + rune.Utf16SequenceLength;
+                }
+                at += rune.Utf16SequenceLength;
+            }
+            if (at > start) fields.Add(s[start..]);
+            return fields;
+        }
+
         public static void Tokenize(DisVm vm, DisFrame frame)
         {
             string s = vm.ReadArgString(frame, 0) ?? "";
             string delims = vm.ReadArgString(frame, 1) ?? " \t\n";
-            var parts = s.Split(delims.ToCharArray(), StringSplitOptions.RemoveEmptyEntries);
+            var parts = Fields(s, delims);
             DisList? list = null;
-            for (int i = parts.Length - 1; i >= 0; i--)
+            for (int i = parts.Count - 1; i >= 0; i--)
             {
                 var str = vm.Heap.NewString(parts[i]);
                 list = vm.Heap.Cons(DisValue.FromString(str), list);
             }
-            vm.SetReturnTwoHandles(frame, parts.Length, list?.Handle ?? -1);
+            vm.SetReturnTwoHandles(frame, parts.Count, list?.Handle ?? -1);
         }
 
         public void Stat(DisVm vm, DisFrame frame)

@@ -87,11 +87,34 @@ public class HeapTests
     }
 
     [Fact]
-    public void String_value_and_utf8_length()
+    public void A_rune_with_no_utf8_of_its_own_is_written_as_the_error_rune()
+    {
+        var far = new DisString("a"u8).With(0, 0x110000);
+        Assert.Equal(0x110000, far[0]);
+        Assert.Equal(new byte[] { 0xEF, 0xBF, 0xBD }, far.Bytes);
+        Assert.Equal("\uFFFD", far.ToString());
+        // A negative int is no ASCII, and keeps its value in the string (insc).
+        Assert.Equal(-77, new DisString("a"u8).With(0, -77)[0]);
+    }
+
+    [Fact]
+    public void Strings_compare_by_the_rune_whatever_they_are_kept_as()
+    {
+        var plain = new DisString("ab"u8);
+        var kept = new DisString("ab\u00e9"u8).Slice(0, 2);
+        Assert.Equal(0, DisString.Compare(plain, kept));
+        Assert.Equal(0, DisString.Compare(kept, plain));
+        Assert.True(DisString.Compare(plain, new DisString("ab\u00e9"u8)) < 0);
+        Assert.True(DisString.Compare(new DisString("\U0001F600"u8), new DisString("\uFFFD"u8)) > 0);
+    }
+
+    [Fact]
+    public void String_value_and_length_in_runes()
     {
         var heap = new DisHeap(WordSize.Bits64);
-        var s = heap.NewString("héllo"); // é is two UTF-8 bytes
-        Assert.Equal(6, s.Length);
+        var s = heap.NewString("héllo"); // é is one rune and two UTF-8 bytes
+        Assert.Equal(5, s.Length);
+        Assert.Equal(6, s.Bytes.Length);
         Assert.Equal("héllo", s.ToString());
 
         var v = DisValue.FromString(s);

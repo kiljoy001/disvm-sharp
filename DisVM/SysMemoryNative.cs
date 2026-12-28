@@ -157,7 +157,7 @@ public static class SysMemoryNative
                 var bytes = Encoding.UTF8.GetBytes(s);
                 WriteAt(h, bytes, 0, h.Pos, bytes.Length, movePosition: true);
             }
-            vm.SetReturnWord(frame, s.Length);
+            vm.SetReturnWord(frame, Encoding.UTF8.GetByteCount(s));
         }
 
         public void Sleep(DisVm vm, DisFrame frame)

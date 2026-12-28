@@ -162,8 +162,10 @@ tested apart (`HeapTests.Word_size_modes_use_different_slot_stride`,
 implementation serves both modes; `-1` is Dis `H` (nil).
 
 * Allocation is descriptor-driven: `DisAdt` data is `Type.Size` bytes;
-  `DisArray` storage is `element.Type.Size * length`; strings store UTF-8
-  bytes (Limbo indexing yields a byte).
+  `DisArray` storage is `element.Type.Size * length`; a string is a row of
+  runes, as in `libinterp/string.c`: ASCII is stored a byte each and anything
+  else a 32-bit rune each, and Limbo indexes, slices, measures and compares by
+  the rune. UTF-8 is only for `DEFS`, `array of byte` and I/O.
 * Pointer slots are set to `-1` on allocation, non-pointer slots to zero,
   matching `heapz()` + `initmem()` (`heap.c:336-399`).
 * The collector scans exactly the slots selected by the pointer map, at the
@@ -322,7 +324,7 @@ both modes. The return-address word is a tagged address token written by
 `LEA`; native functions write their result through it.
 
 Entry arguments: Limbo `init(nil: ref Draw->Context, args: list of string)`
-receives a `DisList` of UTF-8 `DisString`s; the list is installed at the
+receives a `DisList` of `DisString`s; the list is installed at the
 compiler's pointer-parameter slots (slot 8 onward). Directories for file I/O
 are virtualized under the sandbox root.
 

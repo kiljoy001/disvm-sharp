@@ -1,0 +1,21 @@
+literal: 15 54 52 41 50 20 2014 20 e9 74 e9 20 65e5 672c 20 1f600 | 54 52 41 50 20 e2 80 94 20 c3 a9 74 c3 a9 20 e6 97 a5 e6 9c ac 20 f0 9f 98 80
+slice: 1 2014 | e2 80 94
+head: 6 53 45 41 4c 45 44 | 53 45 41 4c 45 44
+tail: 4 46 49 4e 44 | 46 49 4e 44
+add ascii: 2 e9 78 | c3 a9 78
+add runes: 2 78 e9 | 78 c3 a9
+insert: 3 61 e9 63 | 61 c3 a9 63
+extend: 4 61 e9 63 65e5 | 61 c3 a9 63 e6 97 a5
+back: 4 61 62 63 65e5 | 61 62 63 e6 97 a5
+bad: 3 61 fffd 62 | 61 ef bf bd 62
+cut: 1 61 | 61
+cut four: 1 61 | 61
+lone end: 2 fffd 41 | ef bf bd 41
+overlong: 3 fffd fffd 41 | ef bf bd ef bf bd 41
+order 1 1 1 1
+case e acute dash sun to book low none
+tokens 3 a b c
+[   日本] [日本   ] [日本] —
+é—
+count 6
+本

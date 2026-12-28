@@ -764,7 +764,7 @@ public sealed class DisVm
                     break;
                 case 3: // DEFS
                 {
-                    var s = Heap.NewString(System.Text.Encoding.UTF8.GetString(payload));
+                    var s = Heap.NewStringBytes(payload.ToArray());
                     Ensure(cur, at, Layout.WordBytes);
                     Layout.WriteHandle(cur, at, s.Handle);
                     break;
@@ -2205,9 +2205,7 @@ public sealed class DisVm
                     WrP(Destination(inst), -1);
                     return;
                 }
-                var bytes = new byte[n];
-                Array.Copy(source.Bytes, start, bytes, 0, n);
-                WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
+                WrP(Destination(inst), Heap.Keep(source.Slice(start, end)).Handle);
                 return;
             }
 
@@ -2216,17 +2214,14 @@ public sealed class DisVm
             {
                 var a = Str(Middle(inst));
                 var b = Str(Source(inst));
-                var joined = new byte[a.Length + b.Length];
-                Array.Copy(a.Bytes, 0, joined, 0, a.Length);
-                Array.Copy(b.Bytes, 0, joined, a.Length, b.Length);
-                WrP(Destination(inst), Heap.NewStringBytes(joined).Handle);
+                WrP(Destination(inst), Heap.Keep(a.Append(b)).Handle);
                 return;
             }
             case Opcode.ICVTCA:
             {
-                var s = Str(Source(inst));
-                var a = Heap.AllocateArray(BuiltinByte(), s.Length);
-                Array.Copy(s.Bytes, a.Data, s.Length);
+                var utf8 = Str(Source(inst)).Bytes;
+                var a = Heap.AllocateArray(BuiltinByte(), utf8.Length);
+                Array.Copy(utf8, a.Data, utf8.Length);
                 WrP(Destination(inst), a.Handle);
                 return;
             }
@@ -2304,7 +2299,7 @@ public sealed class DisVm
                 int i = RdW(Middle(inst));
                 if (i < 0 || i >= s.Length)
                     throw new DisRaiseException("array bounds error");
-                WrW(Destination(inst), s.Bytes[i]);
+                WrW(Destination(inst), s[i]);
                 return;
             }
             case Opcode.IINSC:
@@ -2316,13 +2311,10 @@ public sealed class DisVm
                     throw new DisRuntimeException("INSC destination is not a string");
                 s ??= EmptyString;
                 int index = RdW(Middle(inst));
-                byte value = (byte)RdW(Source(inst));
+                int value = RdW(Source(inst));
                 if (index < 0 || index > s.Length)
                     throw new DisRaiseException("array bounds error");
-                var bytes = new byte[Math.Max(s.Length, index + 1)];
-                Array.Copy(s.Bytes, bytes, s.Length);
-                bytes[index] = value;
-                WrP(Destination(inst), Heap.NewStringBytes(bytes).Handle);
+                WrP(Destination(inst), Heap.Keep(s.With(index, value)).Handle);
                 return;
             }
             case Opcode.ITAIL:
@@ -2694,5 +2686,5 @@ public sealed class DisVm
     }
 
     private static int StringCompare(DisString a, DisString b)
-        => a.Bytes.AsSpan().SequenceCompareTo(b.Bytes.AsSpan());
+        => DisString.Compare(a, b);
 }

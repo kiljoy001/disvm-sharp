@@ -7,15 +7,6 @@ public abstract class DisHeapObject
     public int Handle { get; internal set; } = -1;
 }
 
-/// <summary>A Dis string; Limbo string indexing works on UTF-8 bytes.</summary>
-public sealed class DisString : DisHeapObject
-{
-    internal DisString(byte[] bytes) => Bytes = bytes;
-    public byte[] Bytes { get; }
-    public int Length => Bytes.Length;
-    public override string ToString() => System.Text.Encoding.UTF8.GetString(Bytes);
-}
-
 /// <summary>
 /// A Dis array. The real runtime keeps an Array header (len/t/root/data) and
 /// element storage; this object models the element storage plus element type,

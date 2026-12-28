@@ -155,6 +155,20 @@ public class SysTests
     }
 
     [Theory]
+    [InlineData(WordSize.Bits32, "runes32.dis")]
+    [InlineData(WordSize.Bits64, "runes64.dis")]
+    public void Strings_are_rows_of_runes_as_in_inferno(WordSize wordSize, string fixture)
+    {
+        // runes.expected is what purgatorio's emu printed for runes.b.
+        var output = new StringWriter();
+        var vm = new DisVm(wordSize, output);
+        vm.RegisterNativeModule(SysNative.Create(output, Path.GetTempPath()));
+        var result = vm.Run(DisModule.Load(Path.Combine(FixtureRoot, "sys", fixture), wordSize), 1_000_000, ["runes"]);
+        Assert.True(result.ExitCode == 0, result.ExitMessage + output.ToString());
+        Assert.Equal(File.ReadAllText(Path.Combine(FixtureRoot, "sys", "runes.expected")), output.ToString());
+    }
+
+    [Theory]
     [InlineData(WordSize.Bits32, "fmtverbs32.dis")]
     [InlineData(WordSize.Bits64, "fmtverbs64.dis")]
     public void Print_verbs_match_infernos_output(WordSize wordSize, string fixture)

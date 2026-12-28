@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <PackageReference Include="NinePSharp.Client" Version="0.2.5" />
+    <PackageReference Include="Plan9.Utf" Version="0.1.0" />
   </ItemGroup>
 
 </Project>
