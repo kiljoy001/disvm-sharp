@@ -23,6 +23,9 @@ public sealed class Draw9Scene
     /// <summary>The most hit points the whole party could have; 0 when no hp line came.</summary>
     public int PartyHpMax { get; private set; }
 
+    /// <summary>The party's part of the strength in a fight, in a hundred; -1 when no odds line came.</summary>
+    public int Odds { get; private set; } = -1;
+
     /// <summary>
     /// The burden a dungeon floor shows, as the chronicle's slug ("rust-choir"),
     /// so the floor is dressed for what was sealed there; "" when none came.
@@ -84,6 +87,7 @@ public sealed class Draw9Scene
                     Party = [];
                     PartyHp = 0;
                     PartyHpMax = 0;
+                    Odds = -1;
                     Burden = "";
                     Town = "";
                     _places.Clear();
@@ -132,6 +136,16 @@ public sealed class Draw9Scene
                     break;
                 }
 
+                case "odds" when p.Length >= 2:
+                {
+                    if (int.TryParse(p[1], NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out int odds))
+                    {
+                        Odds = Math.Clamp(odds, 0, 100);
+                        changed = true;
+                    }
+                    break;
+                }
                 case "hp" when p.Length >= 3:
                 {
                     if (int.TryParse(p[1], NumberStyles.Integer,

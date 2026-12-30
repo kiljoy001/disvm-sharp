@@ -45,6 +45,23 @@ public sealed class ScenePartyHpTests
     }
 
     [Theory]
+    [InlineData("odds 47", 47)]
+    [InlineData("odds -3", 0)]
+    [InlineData("odds 140", 100)]
+    [InlineData("odds x", -1)]
+    [InlineData("odds", -1)]
+    public void ABattleSceneCarriesTheOdds(string line, int want)
+    {
+        var scene = new Draw9Scene();
+        Assert.Equal(-1, scene.Odds);
+        scene.Apply("kind battle-dungeon\n");
+        Assert.Equal(want >= 0, scene.Apply(line));
+        Assert.Equal(want, scene.Odds);
+        scene.Apply("kind dungeon\n");
+        Assert.Equal(-1, scene.Odds);
+    }
+
+    [Theory]
     [InlineData("hp -3 100", 0)]
     [InlineData("hp 140 100", 100)]
     public void HpIsHeldWithinItsMaximum(string line, int want)
