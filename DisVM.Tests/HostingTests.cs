@@ -184,6 +184,39 @@ public class HostingTests
         Assert.True(r.Killed);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASleeperWakesInItsTimeHoweverOftenIoCompletes(bool async)
+    {
+        // A held key: the host's I/O completes every 10 ms, sooner than the 100 ms the child
+        // sleeps. Its wait is not begun again each time.
+        const int keys = 60;
+        var q = new Program(WordSize.Bits64);
+        q.Spawn(2 + 3 * keys + 1);
+        for (int i = 0; i < keys; i++) q.Call(Park);
+        q.B.Ret();
+        Assert.Equal(2 + 3 * keys + 1, q.B.InstructionCount);
+        q.Call(Nap, 100);
+        q.Call(Mark);
+        q.B.Ret();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int done = 0, doneAtMark = -1;
+        long markedAt = -1;
+        var host = new DisNativeModule("Host")
+            .Export("nap", (vm, frame) => vm.SleepCurrent(vm.ReadArgWord(frame, 0)))
+            .Export("mark", (_, _) => (markedAt, doneAtMark) = (clock.ElapsedMilliseconds, done))
+            .Export("park", (vm, _) => vm.BlockCurrentOn(Task.Delay(10), () => done++));
+        var machine = new DisVm(WordSize.Bits64);
+        machine.RegisterNativeModule(host);
+
+        await Start(machine, q.Build(), async).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(keys, done);
+        Assert.InRange(markedAt, 90, long.MaxValue);
+        Assert.InRange(doneAtMark, 1, keys - 1);
+    }
+
     [Fact]
     public async Task H1_4_TheFirstKillWins()
     {

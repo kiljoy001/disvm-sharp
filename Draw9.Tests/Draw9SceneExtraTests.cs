@@ -161,7 +161,7 @@ public sealed class Draw9SceneExtraTests
         Assert.Equal(1.2f, s.Pitch);
         Assert.True(s.Apply("camera -99999 99999 99999 -99999 -99999"));
         Assert.Equal(-64f, s.X);
-        Assert.Equal(10f, s.Y);
+        Assert.Equal(40f, s.Y);
         Assert.Equal(64f, s.Z);
         Assert.Equal(-6.3f, s.Yaw);
         Assert.Equal(-1.2f, s.Pitch);

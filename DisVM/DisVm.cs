@@ -400,8 +400,13 @@ public sealed partial class DisVm
         Task? delay = null;
         if (_sleeping.Count > 0)
         {
-            long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
-            delay = Task.Delay(TimeSpan.FromMilliseconds(due));
+            var due = EarliestSleeperDue();
+            if (due <= TimeSpan.Zero)
+            {
+                WakeDueSleeper(pending);
+                return;
+            }
+            delay = Task.Delay(due);
         }
         var kill = _killSignal.Task;
         var progKill = ProgKillSignal;
@@ -433,8 +438,13 @@ public sealed partial class DisVm
         Task? delay = null;
         if (_sleeping.Count > 0)
         {
-            long due = _sleeping.Min(p => p.WakeAtMs) - _clockMs;
-            delay = Task.Delay(TimeSpan.FromMilliseconds(due));
+            var due = EarliestSleeperDue();
+            if (due <= TimeSpan.Zero)
+            {
+                WakeDueSleeper(pending);
+                return;
+            }
+            delay = Task.Delay(due);
         }
         var kill = _killSignal.Task;
         var progKill = ProgKillSignal;
@@ -453,6 +463,37 @@ public sealed partial class DisVm
         _ioOwners.Remove(winner);
         if (_pendingIo.Remove(winner, out var action))
             action();
+    }
+
+    /// <summary>
+    /// How long the earliest sleeper has still to wait by the host's clock, counted from when
+    /// its sleep began: I/O that completes meanwhile does not begin its wait again.
+    /// </summary>
+    private TimeSpan EarliestSleeperDue()
+    {
+        var first = _sleeping.MinBy(p => p.WakeAtMs)!;
+        var left = System.Diagnostics.Stopwatch.GetElapsedTime(
+            System.Diagnostics.Stopwatch.GetTimestamp(), first.WakeAtTicks);
+        // whole milliseconds, upward, so that a delay is not over before the sleep is
+        return TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds));
+    }
+
+    /// <summary>
+    /// Wake the sleeper whose time has come. I/O that is done is taken with it, so that
+    /// neither keeps the other waiting, and a run that is to end is left to end.
+    /// </summary>
+    private void WakeDueSleeper(Task[] pending)
+    {
+        if (_killSignal.Task.IsCompleted || ProgKillSignal.IsCompleted)
+            return;
+        var done = Array.Find(pending, t => t.IsCompleted);
+        if (done is not null)
+        {
+            _ioOwners.Remove(done);
+            if (_pendingIo.Remove(done, out var action))
+                action();
+        }
+        AdvanceClock();
     }
 
     /// <summary>Advance the virtual clock to the next sleeper and wake due procs.</summary>
@@ -813,6 +854,8 @@ public sealed partial class DisVm
         var p = _current ?? throw new DisRuntimeException("sleep outside a process");
         p.State = ProcessState.Sleeping;
         p.WakeAtMs = _clockMs + milliseconds;
+        p.WakeAtTicks = System.Diagnostics.Stopwatch.GetTimestamp() +
+            milliseconds * System.Diagnostics.Stopwatch.Frequency / 1000;
         _sleeping.Add(p);
     }
 

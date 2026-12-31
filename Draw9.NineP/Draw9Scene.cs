@@ -45,6 +45,17 @@ public sealed class Draw9Scene
 
     /// <summary>The most places one scene keeps.</summary>
     public const int MaxPlaces = 64;
+
+    /// <summary>
+    /// A dungeon floor's levels, the ground first: each is cells of the map, and lies
+    /// over the ground from a cell of it. None for a floor of one level.
+    /// </summary>
+    public IReadOnlyList<SceneLevel> Levels => _levels;
+
+    private readonly List<SceneLevel> _levels = [];
+
+    /// <summary>The most levels one scene keeps.</summary>
+    public const int MaxLevels = 10;
     private int _mapRow;
     public string DropKind { get; private set; } = "";
     public string[] DropRows { get; private set; } = [];
@@ -91,6 +102,7 @@ public sealed class Draw9Scene
                     Burden = "";
                     Town = "";
                     _places.Clear();
+                    _levels.Clear();
                     break;
                 }
 
@@ -109,6 +121,21 @@ public sealed class Draw9Scene
                         break;
                     _places.Add(new ScenePlace(nm, n[0], n[1], n[2], n[3]));
                     changed = true;
+                    break;
+                }
+
+                case "level" when p.Length >= 7:
+                {
+                    int[] c = new int[6];
+                    bool ok = _levels.Count < MaxLevels;
+                    for (int i = 0; ok && i < c.Length; i++)
+                        ok = int.TryParse(p[i + 1], NumberStyles.None,
+                            CultureInfo.InvariantCulture, out c[i]) && c[i] <= 96;
+                    if (ok && c[2] > 0 && c[3] > 0)
+                    {
+                        _levels.Add(new SceneLevel(c[0], c[1], c[2], c[3], c[4], c[5]));
+                        changed = true;
+                    }
                     break;
                 }
 
@@ -249,7 +276,7 @@ public sealed class Draw9Scene
                     float yaw = Milli(p[4]), pitch = Milli(p[5]);
                     changed |= x != X || y != Y || z != Z || yaw != Yaw || pitch != Pitch;
                     X = Math.Clamp(x, -64f, 64f);
-                    Y = Math.Clamp(y, 0f, 10f);
+                    Y = Math.Clamp(y, 0f, 40f);
                     Z = Math.Clamp(z, -64f, 64f);
                     Yaw = Math.Clamp(yaw, -6.3f, 6.3f);
                     Pitch = Math.Clamp(pitch, -1.2f, 1.2f);
@@ -296,3 +323,6 @@ public sealed class Draw9Scene
 
 /// <summary>One place in a town scene: what stands there, and the cells it covers.</summary>
 public sealed record ScenePlace(string Name, int X, int Y, int X2, int Y2);
+
+/// <summary>One level of a floor: its cells of the map, W by H from (X, Y), and the ground's cell under the first of them.</summary>
+public sealed record SceneLevel(int X, int Y, int W, int H, int GroundX, int GroundY);

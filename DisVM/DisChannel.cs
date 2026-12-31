@@ -91,4 +91,7 @@ internal sealed class DisProcess
 
     // Sleep queue.
     public long WakeAtMs { get; set; }
+
+    // When it is to wake by the host's clock, for a sleep beside pending host I/O.
+    public long WakeAtTicks { get; set; }
 }
